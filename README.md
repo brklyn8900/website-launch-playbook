@@ -249,7 +249,7 @@ sudo install -o root -g root -m 600 /dev/null /etc/caddy/caddy.env
 sudoedit /etc/caddy/caddy.env
 ```
 
-Expected: `/etc/caddy/caddy.env` remains owned by root with mode `600`. In the editor, create one `CF_API_TOKEN=` assignment and paste the token after the equals sign. Never echo the token, pass it as a command argument, or commit the file.
+Expected: `/etc/caddy/caddy.env` remains owned by root with mode `600`. In the editor, create one assignment whose key is `CF_API_TOKEN` and paste the token after the equals sign. Never echo the token, pass it as a command argument, or commit the file.
 
 Tell the packaged Caddy service to receive that file through systemd. Open its drop-in editor:
 
