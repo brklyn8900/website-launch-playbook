@@ -215,7 +215,7 @@ Run on the VPS as <DEPLOY_USER>:
 caddy list-modules | grep '^dns.providers.cloudflare$'
 ```
 
-Expected: exactly `dns.providers.cloudflare`. Zero lines means the standard binary is still selected. The download or build selection is the separate check that no unrelated modules were added.
+Expected: exactly `dns.providers.cloudflare`. Zero lines means the active binary lacks the required module; inspect the selected `update-alternatives` entry and the custom build before continuing. The download or build selection is the separate check that no unrelated modules were added.
 
 ### 5. Store the zone-scoped Cloudflare token
 
@@ -277,6 +277,19 @@ sudo apt install -y podman
 
 Expected: `podman` installs successfully from the configured Ubuntu repositories.
 
+Rootless Podman also requires subordinate UID and GID ranges for `<DEPLOY_USER>` and the mapping helpers that apply those ranges. Verify all four prerequisites before creating any container state.
+
+Run on the VPS as <DEPLOY_USER>:
+
+```bash
+grep -E '^<DEPLOY_USER>:[0-9]+:[1-9][0-9]*$' /etc/subuid
+grep -E '^<DEPLOY_USER>:[0-9]+:[1-9][0-9]*$' /etc/subgid
+command -v newuidmap
+command -v newgidmap
+```
+
+Expected: each `grep` prints at least one well-formed range for `<DEPLOY_USER>`, and each `command -v` prints the executable path for its mapping helper. If either range is absent, stop: an administrator must first audit all existing subordinate ranges and assign unique, non-overlapping UID and GID ranges with `usermod --add-subuids` and `usermod --add-subgids`. Do not copy numeric ranges from another user or an example. If either helper is absent, install Ubuntu's supported `uidmap` package and repeat all four checks. If mappings are changed after the user has already created Podman state, stop its containers and run `podman system migrate` as `<DEPLOY_USER>` before resuming, as directed by Podman's rootless setup documentation.
+
 Rootless Podman services need a user systemd manager that remains available after logout. Enabling linger is an approved one-time sudo action for this specific service account; it does not make containers rootful.
 
 Run on the VPS as <DEPLOY_USER>:
@@ -288,7 +301,7 @@ loginctl show-user <DEPLOY_USER> --property=Linger
 
 Expected: `Linger=yes`.
 
-Check the two runtime prerequisites in the rootless user context.
+Check the remaining runtime prerequisites in the rootless user context.
 
 Run on the VPS as <DEPLOY_USER>:
 
@@ -342,7 +355,7 @@ Part I is complete only when all of these are true:
 - The intended Cloud Firewall is attached, SSH scope is reviewed, ports 80 and 443 are public, required outbound traffic is allowed, and no additive firewall defeats the restriction.
 - The active Caddy binary contains exactly the required Cloudflare DNS provider module, and Caddy remains the sole public HTTP/TLS listener.
 - The Cloudflare token is scoped to one zone with `Zone.Zone:Read` and `Zone.DNS:Edit`, stored outside configuration and repositories in a root-owned mode-`600` environment file.
-- Podman reports cgroup v2 and `<DEPLOY_USER>` has a working lingering user systemd manager.
+- `<DEPLOY_USER>` has unique subordinate ranges in both `/etc/subuid` and `/etc/subgid`, both `newuidmap` and `newgidmap` are available, Podman reports cgroup v2, and the user has a working lingering systemd manager.
 - The per-site layout and restricted helper contract are understood before deploy credentials are created.
 
 These checks prove bootstrap readiness, not website readiness. No DNS record, site configuration, artifact upload, container activation, production request, or rollback has been completed yet.
@@ -397,6 +410,7 @@ Current primary documentation checked while authoring this foundation:
 - [caddy-dns/cloudflare module](https://github.com/caddy-dns/cloudflare)
 - [Podman: Quadlet and systemd units](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html)
 - [Podman: container Quadlet units](https://docs.podman.io/en/latest/markdown/podman-container.unit.5.html)
+- [Podman: rootless setup and use](https://github.com/containers/podman/blob/main/docs/tutorials/rootless_tutorial.md)
 - [GitHub Actions: publish container images](https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images)
 - [GitHub: authenticate to GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 - [GitHub Actions: secure use](https://docs.github.com/en/actions/reference/security/secure-use)
