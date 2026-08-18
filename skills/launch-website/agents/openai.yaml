@@ -1,0 +1,4 @@
+interface:
+  display_name: "Launch Website"
+  short_description: "Plan and gate launches with the website playbook"
+  default_prompt: "Use $launch-website to inspect this repository and prepare a website launch in advisory mode."
