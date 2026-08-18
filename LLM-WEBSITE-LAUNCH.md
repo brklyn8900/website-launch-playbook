@@ -21,6 +21,21 @@ present the lane decision, implementation plan, acceptance checks, rollback,
 and authority gates and I approve them.
 ```
 
+## Installed Codex skill
+
+This repository also bundles a `launch-website` skill for Codex. When installed,
+invoke `$launch-website` to apply this operating contract and the technical
+playbook to a repository. The skill defaults to advisory mode and can use gated
+mode only for individually approved actions. The administrator may require
+strictly advisory mode, which prohibits external and privileged mutations until
+the mode is explicitly changed.
+
+The skill does not replace these documents. It resolves and reads the paired
+`README.md` and `ADMIN-GUIDE.md`, keeps administrator-only responsibilities with
+the human, and reports one next action at a time. If you cannot or do not want
+to install a skill, use the ready-to-copy prompt above; this companion is the
+no-install path.
+
 ## Intake: evidence before assumptions
 
 Start read-only. Resolve the exact Git root, read all repository instructions,

@@ -2,6 +2,16 @@
 
 This playbook teaches a small, repeatable way to launch websites on a DigitalOcean virtual private server (VPS) while Cloudflare remains the registrar and authoritative DNS provider. It is written for a person learning the workflow and as the technical source of truth for an LLM companion. Commands are templates: read the explanation and expected result before running them.
 
+## Use the playbook as a person or with an assistant
+
+This README is the technical source of truth for both deployment lanes. Choose the entry point that fits how you want to work:
+
+- Read [`ADMIN-GUIDE.md`](ADMIN-GUIDE.md) for the step-by-step human administrator path: accounts, recovery, spending, credentials, VPS bootstrap, GitHub settings, DNS approval, acceptance, and retirement.
+- Give [`LLM-WEBSITE-LAUNCH.md`](LLM-WEBSITE-LAUNCH.md) to ChatGPT or another assistant together with this README. It supplies the discovery, evidence, approval, and state-transition contract without requiring an installed skill.
+- Install the bundled [`launch-website` Codex skill](skills/launch-website/SKILL.md) when you want the same workflow available by name. The repository remains authoritative; the skill is a concise operating layer over these documents.
+
+The assistant workflow defaults to **advisory mode**: it can inspect, explain, and prepare, while the administrator performs external and privileged actions. **Gated mode** permits one specifically approved action at a time. **Strictly advisory mode** prevents the assistant from performing external or privileged mutations until the administrator explicitly changes modes. See the administrator guide before handling accounts or production.
+
 ## What this workflow gives you
 
 - **Provider independence from application platforms.** The application is a standard static artifact or OCI image rather than a proprietary platform configuration. DigitalOcean is the VPS provider in this guide, but the application artifact stays portable.
