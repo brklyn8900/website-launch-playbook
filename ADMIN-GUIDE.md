@@ -35,7 +35,7 @@ Do not paste passwords, private keys, recovery codes, API tokens, GitHub secrets
 | Inspect the repository and choose a lane | Confirms decision | Collects evidence and recommends |
 | Edit local project files | Approves the implementation scope | May edit only within that approved local scope |
 | Create or rotate credentials | Performs privately | Names required scope and destination |
-| Store GitHub secrets and VPS secret files | Performs, unless a separately approved gated action says otherwise | Provides field names and verifies non-secret metadata |
+| Store GitHub secrets and VPS secret files | Performs privately in every mode | Provides field names and verifies non-secret metadata only |
 | Prepare code, workflows, and configuration | Reviews | May draft or implement within repository authority |
 | Use SSH, `sudo`, or provider consoles | Performs in advisory mode | May act only in gated mode after an exact checkpoint approval |
 | Approve spending and production mutations | Explicitly approves | Presents cost or effect without deciding |
@@ -386,44 +386,50 @@ Then change only the approved record. Do not combine domain transfer, nameserver
 
 ## Phase 6: Approve and verify the launch gates
 
-Treat these as six separate gates. Record a pass, failure, or `Not applicable` with evidence for each.
+Use the README's exact authoritative sequence below. Treat the six gates as separate and ordered; record a pass, failure, or `Not applicable` with evidence for each.
 
-### Gate 1: Build
+### Gate 1: Authority-preserving preparation
 
-- Tests, linting, and production build pass from the recorded commit.
-- The artifact is the exact output that will be deployed.
-- Static output or runtime image behavior matches the lane decision.
+- Record and test the old host and exact DNS rollback target.
+- Copy required old-target records into Cloudflare and, under explicit approval, establish Cloudflare as registrar and authoritative DNS.
+- Prove authoritative answers still preserve the old target before Caddy is validated or reloaded for DNS-01.
+- Rehearse the static build or publish the runtime image, but do not mutate or activate the server.
 
-### Gate 2: Server
+### Gate 2: Lane/server preparation, certificate, staging, and activation
 
-- The exact static SHA or runtime digest is active.
-- Localhost checks pass on the VPS.
-- Caddy configuration validates and neighboring sites still pass.
-- The previous release identifier is recorded.
+- Complete Gate 1 first while public origin records still point to the old host.
+- Install the reviewed static or runtime site, back up and validate the complete Caddy configuration with its environment, reload it, and prove the intended certificate was issued.
+- Stage and separately activate the exact static SHA or immutable runtime digest.
+- Pass filesystem or rootless Podman health, localhost, and neighboring-site checks; record the previous release identifier.
+- Do not change the public origin record in this gate.
 
-### Gate 3: Origin
+### Gate 3: Pinned origin proof
 
-- Pinned-host HTTPS reaches the new VPS before public DNS cutover.
-- Representative routes, assets, redirects, TLS, and 404 behavior pass.
-- Runtime health returns exact expected `status` and full `revision` values.
+- Pin every request to the new VPS by hostname with `curl --resolve`; do not follow redirects.
+- Inspect canonical HTTP and any separately configured redirect hostname before separately pinning canonical HTTPS.
+- Prove routes, assets, TLS, redirects, and unknown-path behavior for static sites.
+- For runtime sites, parse exact JSON `status` and full `revision` equality.
 
-### Gate 4: Public endpoint
+### Gate 4: DNS cutover
 
-- Normal DNS resolves to the intended destination after the approved change.
-- Public HTTPS, canonical redirect, routes, assets, 404 behavior, and runtime health pass.
-- Certificate and response evidence come from the expected server.
+- Complete Gate 3 first.
+- Obtain explicit approval for one exact DNS mutation.
+- Change only the reviewed DNS-only origin record to the new VPS.
 
-### Gate 5: Rollback
+### Gate 5: Observation
 
-- The old DNS target and previous release remain available.
-- The administrator has a timed, bounded rollback procedure.
-- A rollback rehearsal or non-destructive validation has passed where practical.
+- Compare authoritative, fresh recursive, and possibly stale resolver answers.
+- Monitor the new and old hosts for the agreed observation window.
+- Retain the old host and exact rollback target throughout the window.
 
 ### Gate 6: Human acceptance
 
+- Complete the observation window first.
 - The named owner personally checks representative desktop and mobile behavior.
 - Forms, navigation, content, authentication, or other business-critical journeys are checked as applicable.
 - The owner explicitly records acceptance.
+
+Rollback is cross-cutting across all post-activation gates, not a replacement for Gate 5. Before cutover, restore the application target if Gate 3 fails. After cutover, restore the recorded application and DNS targets while keeping the old host available as caches converge.
 
 Automation cannot grant Gate 6. Do not label a launch complete merely because the endpoint returned HTTP 200.
 

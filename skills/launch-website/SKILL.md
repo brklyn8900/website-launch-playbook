@@ -34,9 +34,9 @@ Begin the first substantive response with exactly one visible mode declaration:
 
 - `Operating mode: advisory` — the default. Inspect, reason, prepare instructions, and report evidence only.
 - `Operating mode: advisory (strict)` — use when the administrator requests strictly advisory behavior. Perform no external or privileged mutation even if a later casual request suggests one; require an explicit mode change first.
-- `Operating mode: gated` — preparation may proceed within approved scope, and an external or privileged mutation may proceed only after the administrator approves its exact checkpoint.
+- `Operating mode: gated` — use only after the administrator explicitly selects gated mode for this launch. Preparation may proceed within approved scope, and an external or privileged mutation may proceed only after the administrator separately approves its exact checkpoint.
 
-If mode is unknown, select advisory. Do not infer gated authority from phrases such as “launch it,” “finish,” or “approved” when the exact action has not been presented. One approval authorizes only the action and target in that checkpoint.
+If mode is unknown, select advisory. A request for an action—even an exact mutation—or an approval never selects gated mode. Enter gated mode only from an explicit mode-selection instruction such as “use gated mode,” and record that choice separately from action approvals. Do not infer it from phrases such as “launch it,” “finish,” or “approved.” One checkpoint approval authorizes only the action and target in that checkpoint.
 
 ## Discover before deciding
 
@@ -71,14 +71,16 @@ List read-only discovery and any approved local preparation. For every item stat
 
 List administrator-only decisions and actions in dependency order. Link technical execution to the corresponding README section instead of copying long cloud-init, Caddy, workflow, Containerfile, Quadlet, or deployment-helper templates. Use a checkpoint for each action.
 
-Keep the following gates distinct:
+Use the README's exact authoritative gates in this order:
 
-1. Build proof for the exact source revision.
-2. Server activation and localhost proof for the exact SHA or digest.
-3. Pinned-host origin proof through Caddy before DNS changes.
-4. Approved public DNS cutover and normal-DNS proof.
-5. Rollback readiness and observation-window proof.
-6. Representative human acceptance by the named owner.
+1. **Gate 1 — authority-preserving preparation:** record and test the old host and DNS rollback target, establish Cloudflare authority only under explicit approval, prove authoritative DNS still preserves the old target, and rehearse or build without server activation.
+2. **Gate 2 — lane/server preparation, certificate, staging, and activation:** only after Gate 1, validate and reload Caddy while origin DNS still points to the old host, prove the certificate, stage and separately activate the exact SHA or digest, and pass localhost checks.
+3. **Gate 3 — pinned origin proof:** pin every hostname request to the new VPS, inspect redirects without following them, and prove the exact static behavior or runtime health/revision contract.
+4. **Gate 4 — DNS cutover:** only after Gate 3 and separate approval, change the one reviewed DNS-only origin record.
+5. **Gate 5 — observation:** compare authoritative, fresh, and stale answers; monitor both hosts; retain the old host for the chosen window.
+6. **Gate 6 — human acceptance:** after observation, the named owner checks representative production behavior.
+
+Keep rollback available across every post-activation gate. It is not a substitute gate and does not permit Gate 2 before Gate 1 proves the old target remains authoritative.
 
 End the plan with the current state, unresolved blockers, approvals still required, and exactly one next action.
 

@@ -51,12 +51,13 @@ mkdir -p -- "$skills_root"
 skills_root=$(cd -- "$skills_root" && pwd -L)
 destination="$skills_root/launch-website"
 
-if test -e "$destination"; then
+if test -e "$destination" || test -L "$destination"; then
   printf 'Error: destination already exists: %s\n' "$destination" >&2
   exit 1
 fi
 
 stage_dir=$(mktemp -d "$skills_root/.launch-website.install.XXXXXX")
+destination_reserved=0
 
 cleanup_stage() {
   if test -n "${stage_dir:-}" && test -d "$stage_dir"; then
@@ -69,8 +70,20 @@ cleanup_stage() {
         ;;
     esac
   fi
+
+  if test "${destination_reserved:-0}" -eq 1 && test -d "$destination" && test ! -L "$destination"; then
+    case "$destination" in
+      "$skills_root"/launch-website)
+        rm -rf -- "$destination"
+        ;;
+      *)
+        printf 'Refusing unsafe destination cleanup path: %s\n' "$destination" >&2
+        ;;
+    esac
+  fi
 }
 trap cleanup_stage EXIT
+trap 'exit 1' HUP INT TERM
 
 mkdir -p -- "$stage_dir/agents" "$stage_dir/references"
 cp -- "$source_skill" "$stage_dir/SKILL.md"
@@ -82,11 +95,14 @@ validator="${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-creator/scripts/quic
 if test -f "$validator"; then
   python3 "$validator" "$stage_dir"
 else
-  frontmatter=$(awk '
-    NR == 1 && $0 == "---" { inside = 1; next }
-    inside && $0 == "---" { exit }
-    inside { print }
-  ' "$stage_dir/SKILL.md")
+  first_line=$(sed -n '1p' "$stage_dir/SKILL.md")
+  closing_line=$(sed -n '4p' "$stage_dir/SKILL.md")
+  if test "$first_line" != '---' || test "$closing_line" != '---'; then
+    printf 'Error: installed SKILL.md frontmatter must have exact opening and closing delimiters\n' >&2
+    exit 1
+  fi
+
+  frontmatter=$(sed -n '2,3p' "$stage_dir/SKILL.md")
 
   frontmatter_keys=$(printf '%s\n' "$frontmatter" | grep -Ec '^[A-Za-z0-9_-]+:' || true)
   test "$frontmatter_keys" -eq 2 || {
@@ -123,8 +139,32 @@ else
   }
 fi
 
-mv -- "$stage_dir" "$destination"
+if ! mkdir -m 0700 -- "$destination"; then
+  printf 'Error: destination already exists: %s\n' "$destination" >&2
+  exit 1
+fi
+destination_reserved=1
+
+mv -- "$stage_dir/SKILL.md" "$destination/SKILL.md"
+mv -- "$stage_dir/agents" "$destination/agents"
+mv -- "$stage_dir/references" "$destination/references"
+rmdir -- "$stage_dir"
+stage_dir=''
+
+test -f "$destination/SKILL.md"
+test -f "$destination/agents/openai.yaml"
+test -f "$destination/references/WEBSITE-LAUNCH-PLAYBOOK.md"
+test -f "$destination/references/ADMIN-GUIDE.md"
+test ! -e "$destination/launch-website"
+cmp "$source_skill" "$destination/SKILL.md"
+cmp "$source_metadata" "$destination/agents/openai.yaml"
+cmp "$source_playbook" "$destination/references/WEBSITE-LAUNCH-PLAYBOOK.md"
+cmp "$source_admin" "$destination/references/ADMIN-GUIDE.md"
+chmod 0755 "$destination"
+
+destination_reserved=0
 trap - EXIT
+trap - HUP INT TERM
 
 printf 'Installed launch-website at: %s\n' "$destination"
 printf 'Start a new Codex session before invoking $launch-website.\n'
