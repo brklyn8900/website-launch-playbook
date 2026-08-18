@@ -33,7 +33,7 @@ unknown value exactly as written below until it is supplied or inspected.
 | Project root | Unknown — ask the human or inspect |
 | Git status and default branch | Unknown — ask the human or inspect |
 | Repository | Unknown — ask the human or inspect |
-| Domain and canonical host | Unknown — ask the human or inspect |
+| Registrable domain, canonical host, and optional redirect host | Unknown — ask the human or inspect |
 | Current DNS and host | Unknown — ask the human or inspect |
 | Framework | Unknown — ask the human or inspect |
 | Package manager and committed lockfile | Unknown — ask the human or inspect |
@@ -42,7 +42,7 @@ unknown value exactly as written below until it is supplied or inspected.
 | Runtime-feature evidence (SSR, APIs, server actions, WebSockets, workers, or none) | Unknown — ask the human or inspect |
 | Selected lane | Unknown — ask the human or inspect |
 | Routes, assets, and 404 behavior | Unknown — ask the human or inspect |
-| Health path | Unknown — ask the human or inspect |
+| Health path, exact JSON `status`/full-`revision` contract, and `jq` availability | Unknown — ask the human or inspect |
 | Secrets and where each is consumed | Unknown — ask the human or inspect |
 | Persistent data and writable paths | Unknown — ask the human or inspect |
 | Migrations and rollback compatibility | Unknown — ask the human or inspect |
@@ -89,9 +89,9 @@ Stop and request explicit approval immediately before each production mutation:
 - Using `sudo`.
 - Installing packages.
 - Changing Caddy, systemd, or Quadlet state.
-- Deploying.
+- Deploying. For static `activate`, the exact approval must explicitly include its bounded retention pruning.
 - Changing DNS or nameservers.
-- Deleting releases, images, or old hosting.
+- Manually deleting releases, pruning images, or removing old hosting outside an exactly approved static `activate`.
 - Creating a public repository.
 - Pushing to a remote.
 
@@ -114,8 +114,17 @@ The assistant must:
   command arguments, logs, examples, generated files, or chat summaries.
 - Use immutable full Git SHAs, immutable full action SHAs, and immutable image
   digests; never activate mutable image tags.
+- Before runtime activation, prove the requested full SHA is on `master` and
+  its registry SHA tag resolves to the supplied digest; do not trust retyped
+  identifiers or OCI labels alone.
 - Follow the README's atomic static-release procedure, or its GHCR digest and
   rootless Quadlet runtime procedure, as selected by evidence.
+- For runtime sites, require the README's unauthenticated JSON health contract
+  and parsed exact `status`/full-`revision` equality at localhost, pinned-origin,
+  and routine post-cutover normal-DNS layers; record where `jq` is available.
+- Record a CI SSH-ingress decision that matches the selected runner. Do not
+  treat changing GitHub-hosted runner ranges as a safe allowlist, and acquire
+  the SSH host key through the README's trusted out-of-band verification path.
 - Validate separately at build, server, public endpoint, rollback, and human
   layers. Record the exact active SHA or digest and the prior rollback target.
 - Regression-check every recorded neighboring Caddy site after a shared Caddy
