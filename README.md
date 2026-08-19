@@ -2,6 +2,47 @@
 
 This playbook teaches a small, repeatable way to launch websites on a DigitalOcean virtual private server (VPS) while Cloudflare remains the registrar and authoritative DNS provider. It is written for a person learning the workflow and as the technical source of truth for an LLM companion. Commands are templates: read the explanation and expected result before running them.
 
+## Contents
+
+- [Use the playbook as a person or with an assistant](#use-the-playbook-as-a-person-or-with-an-assistant)
+  - [Install the bundled skill](#install-the-bundled-skill)
+- [What this workflow gives you](#what-this-workflow-gives-you)
+- [Architecture at a glance](#architecture-at-a-glance)
+- [Choose the deployment lane](#choose-the-deployment-lane)
+- [Shared security model](#shared-security-model)
+- [Values used throughout this guide](#values-used-throughout-this-guide)
+- [Part I: Bootstrap a DigitalOcean VPS](#part-i-bootstrap-a-digitalocean-vps)
+  - [1. Create the non-root operator with cloud-init](#1-create-the-non-root-operator-with-cloud-init)
+  - [2. Attach the DigitalOcean Cloud Firewall](#2-attach-the-digitalocean-cloud-firewall)
+  - [3. Verify non-root access](#3-verify-non-root-access)
+  - [4. Install the host Caddy service](#4-install-the-host-caddy-service)
+  - [5. Store the zone-scoped Cloudflare token](#5-store-the-zone-scoped-cloudflare-token)
+  - [6. Install and verify rootless Podman](#6-install-and-verify-rootless-podman)
+  - [7. Establish the per-site filesystem contract](#7-establish-the-per-site-filesystem-contract)
+  - [8. Define the restricted deployment boundary](#8-define-the-restricted-deployment-boundary)
+  - [Bootstrap acceptance boundary](#bootstrap-acceptance-boundary)
+- [Part II: Launch a website](#part-ii-launch-a-website)
+  - [Authoritative first-launch gates](#authoritative-first-launch-gates)
+  - [1. Record repository and hosting evidence](#1-record-repository-and-hosting-evidence)
+  - [2. Rehearse the build locally](#2-rehearse-the-build-locally)
+  - [3. Prepare the restricted deployment interface](#3-prepare-the-restricted-deployment-interface)
+  - [4. Static lane: install the Caddy server prerequisite](#4-static-lane-install-the-caddy-server-prerequisite)
+  - [5. Static lane: build, stage, and atomically activate](#5-static-lane-build-stage-and-atomically-activate)
+  - [6. Runtime lane: install Quadlet and Caddy server prerequisites](#6-runtime-lane-install-quadlet-and-caddy-server-prerequisites)
+  - [7. Runtime lane: publish an immutable image, activate, and roll back](#7-runtime-lane-publish-an-immutable-image-activate-and-roll-back)
+  - [8. Validate shared Caddy changes before reload](#8-validate-shared-caddy-changes-before-reload)
+  - [9. Execute the common first-launch and DNS gates](#9-execute-the-common-first-launch-and-dns-gates)
+- [Part III: Operate and maintain the platform](#part-iii-operate-and-maintain-the-platform)
+  - [Routine release verification](#routine-release-verification)
+  - [Capacity, logs, and retention](#capacity-logs-and-retention)
+  - [Certificates, credentials, and patching](#certificates-credentials-and-patching)
+  - [Backups and neighboring sites](#backups-and-neighboring-sites)
+  - [Rollback drills and retirement](#rollback-drills-and-retirement)
+- [Templates](#templates)
+- [Troubleshooting](#troubleshooting)
+- [Glossary](#glossary)
+- [Primary references](#primary-references)
+
 ## Use the playbook as a person or with an assistant
 
 This README is the technical source of truth for both deployment lanes. Choose the entry point that fits how you want to work:
@@ -11,6 +52,46 @@ This README is the technical source of truth for both deployment lanes. Choose t
 - Install the bundled [`launch-website` Codex skill](skills/launch-website/SKILL.md) when you want the same workflow available by name. The repository remains authoritative; the skill is a concise operating layer over these documents.
 
 The assistant workflow defaults to **advisory mode**: it can inspect, explain, and prepare, while the administrator performs external and privileged actions. **Gated mode** permits one specifically approved action at a time. **Strictly advisory mode** prevents the assistant from performing external or privileged mutations until the administrator explicitly changes modes. See the administrator guide before handling accounts or production.
+
+### Install the bundled skill
+
+The installer copies `SKILL.md`, its interface metadata, and **snapshots of this playbook and the administrator guide** into one skill directory, so the skill keeps working outside this repository.
+
+Run on your computer:
+
+```bash
+scripts/install-skill.sh
+```
+
+Expected: the skill is written to `${CODEX_HOME:-$HOME/.codex}/skills/launch-website` with `references/WEBSITE-LAUNCH-PLAYBOOK.md`, `references/ADMIN-GUIDE.md`, and `references/SOURCE-DIGEST.txt` beside it, and the installer prints that exact destination. Pass `--target <skills-root>` to install elsewhere. Start a new Codex session before invoking `$launch-website`.
+
+A plain run never overwrites: it refuses any existing destination, including a dangling symlink. Because the reference documents are **copies taken at install time**, an installed skill does not track later edits to this repository, so reinstall after changing either document.
+
+Run on your computer to refresh an existing installation:
+
+```bash
+scripts/install-skill.sh --force
+```
+
+Expected: the installer reports `Replaced launch-website at: ...`. It stages and fully verifies the new copy against its sources *before* touching the existing one, moves the old installation aside rather than deleting it, and restores it if publication fails — so a failed reinstall leaves the working skill in place. `--force` still refuses to replace a symlink or any directory that does not contain an installed `launch-website` skill, which keeps a mistyped `--target` from deleting something else.
+
+`references/SOURCE-DIGEST.txt` records where an installed copy came from: the source commit (suffixed `-dirty` when it was installed from a modified worktree, or `unknown` outside a Git checkout), the source repository path, and the SHA-256 of each installed file. Compare those digests against this repository to tell whether an installed skill is current without reading the documents.
+
+Run on your computer:
+
+```bash
+cat "${CODEX_HOME:-$HOME/.codex}/skills/launch-website/references/SOURCE-DIGEST.txt"
+```
+
+Expected: a commit line and four digest lines. A digest that no longer matches this repository's file means the installed skill is stale; reinstall with `--force`.
+
+Run on your computer:
+
+```bash
+bash tests/install-skill.sh
+```
+
+Expected: `PASS: installer behavior`. The suite exercises a clean install, the refusals above, forced replacement and its refusals, a failed publication with its restore, provenance-digest correctness, a publication race, both validation paths, and a missing-source repository, each in a temporary directory that it removes afterward. It touches no installed skill. This is also what the repository's own CI runs on every push and pull request.
 
 ## What this workflow gives you
 
@@ -69,7 +150,7 @@ This workflow uses several narrow boundaries instead of one powerful deployment 
 
 1. Cloudflare is the registrar and authoritative DNS provider. Its Caddy token is limited to one zone and only the permissions needed for DNS-based certificate challenges.
 2. DigitalOcean supplies the VPS and a stateful Cloud Firewall. Only SSH, HTTP, and HTTPS are allowed inbound as described below.
-3. Administrators SSH as `<DEPLOY_USER>`, never as root. That user has passwordless sudo for deliberate operator work, while automated deploys use a restricted helper rather than a general shell.
+3. Administrators SSH as `<ADMIN_USER>`, never as root. That account has passwordless sudo for deliberate operator work. Sites live under a **separate** unprivileged `<DEPLOY_USER>` that has no sudo at all, and automated deploys reach only that account through a restricted helper rather than a general shell. The credential exposed to automation therefore cannot become root even if the helper itself is defective.
 4. Host Caddy is the only process listening publicly on ports 80 and 443. Runtime workloads listen on unused localhost ports.
 5. Runtime workloads run as rootless Podman user services. Root inside a container is not host root, but images and mounts must still be treated as untrusted inputs.
 6. Static releases are immutable directories named by full Git SHA. Runtime releases are immutable image digests, never mutable tags at activation time.
@@ -86,8 +167,10 @@ Replace each angle-bracketed value deliberately. Keep the same value everywhere 
 | `<DOMAIN>` | Registrable DNS zone and Cloudflare-token scope, such as `example.com`; it is not automatically the canonical site hostname |
 | `<CANONICAL_HOST>` | Primary public hostname Caddy serves, such as `www.example.com` or `example.com` |
 | `<APP_SLUG>` | Lowercase filesystem and service identifier |
-| `<DEPLOY_USER>` | Non-root sudo/deploy user created by cloud-init |
+| `<ADMIN_USER>` | Non-root operator account with sudo, created by cloud-init; the account humans SSH into |
+| `<DEPLOY_USER>` | Unprivileged service account that owns the site, runs its rootless containers, and receives automated deploys; it has **no** sudo |
 | `<VPS_IP>` | DigitalOcean public IPv4 address |
+| `<VPS_IPV6>` | DigitalOcean public IPv6 address, required only when an `AAAA` record is published |
 | `<VPS_SSH_HOST>` | Exact hostname or IP placed in `VPS_HOST` and the SSH `known_hosts` entry |
 | `<GITHUB_REPOSITORY>` | `owner/repository` |
 | `<BUILD_COMMAND>` | Reproducible production build command |
@@ -97,6 +180,7 @@ Replace each angle-bracketed value deliberately. Keep the same value everywhere 
 | `<HOST_PORT>` | Unused loopback port on the VPS |
 | `<CONTAINER_PORT>` | Port listened to inside the runtime image |
 | `<HEALTH_PATH>` | Unauthenticated JSON liveness route, such as `/healthz`, that returns exact `status` and full `revision` fields |
+| `<HEALTHCHECK_SCRIPT_PATH>` | Repository path of the committed, executable in-image health-check script |
 | `<IMAGE_DIGEST>` | Published `sha256:` digest from the build job |
 | `<SUPPORTED_RUNTIME_IMAGE>` | Supported fully qualified runtime base image |
 | `<RUNTIME_IMAGE_DIGEST>` | Digest pin for that runtime base image |
@@ -124,7 +208,8 @@ Every shell command block has one execution label:
 
 - `Run on your computer:` means a trusted local workstation.
 - `Run in GitHub Actions:` means an automated workflow runner. No Actions commands are needed during the one-time bootstrap.
-- `Run on the VPS as <DEPLOY_USER>:` means an SSH session for the non-root operator. Commands that need elevation include `sudo` explicitly.
+- `Run on the VPS as <ADMIN_USER>:` means an SSH session for the non-root human operator. Commands that need elevation include `sudo` explicitly.
+- `Run on the VPS in the <DEPLOY_USER> service session:` means the unprivileged service session opened from that operator account as described in Part I, step 6. Nothing in such a block uses `sudo`, and nothing in it can.
 
 Every command is followed by its expected result. Stop when the result differs; do not continue and hope a later step repairs it. Never paste a real token into a shell command, command argument, repository file, workflow log, or this guide.
 
@@ -134,9 +219,11 @@ Complete this part once per VPS before launching either lane. Use a currently su
 
 ### 1. Create the non-root operator with cloud-init
 
-DigitalOcean user data is consumed by cloud-init during the Droplet's first boot. Cloud-init performs this initial provisioning as root, which makes it the safe place to create `<DEPLOY_USER>` and install the operator's public key **before the first SSH login**. User data cannot be changed after Droplet creation, so validate it first and retain a reviewed copy without private material.
+DigitalOcean user data is consumed by cloud-init during the Droplet's first boot. Cloud-init performs this initial provisioning as root, which makes it the safe place to create both accounts and install the operator's public key **before the first SSH login**. User data cannot be changed after Droplet creation, so validate it first and retain a reviewed copy without private material.
 
-Save the following as `cloud-init.yaml`, replace `<DEPLOY_USER>` and `<SSH_PUBLIC_KEY>`, and do not provision while either marker remains. The public key normally begins with an SSH key type and ends with an optional comment; never put the corresponding private key here.
+Cloud-init creates two accounts with deliberately different powers. `<ADMIN_USER>` is the human operator: it carries the operator's public key and passwordless sudo. `<DEPLOY_USER>` owns the websites, runs their rootless containers, and is the only account automation ever reaches; it has no sudo, no password, and no authorized key yet — the restricted deploy key is added later, after its forced command has been tested. Keeping these apart is what stops a defective deploy helper from becoming a root compromise.
+
+Save the following as `cloud-init.yaml`, replace `<ADMIN_USER>`, `<DEPLOY_USER>`, and `<SSH_PUBLIC_KEY>`, and do not provision while any marker remains. The public key normally begins with an SSH key type and ends with an optional comment; never put the corresponding private key here.
 
 Run on your computer:
 
@@ -144,7 +231,7 @@ Run on your computer:
 #cloud-config
 users:
   - default
-  - name: <DEPLOY_USER>
+  - name: <ADMIN_USER>
     groups:
       - sudo
     shell: /bin/bash
@@ -152,11 +239,17 @@ users:
     lock_passwd: true
     ssh_authorized_keys:
       - <SSH_PUBLIC_KEY>
+  - name: <DEPLOY_USER>
+    shell: /bin/bash
+    sudo: false
+    lock_passwd: true
 ssh_pwauth: false
 disable_root: true
 ```
 
-Expected: a local cloud-config containing one non-root operator, one public key, password login disabled, and direct root SSH disabled. YAML indentation is spaces, not tabs.
+Expected: a local cloud-config containing one non-root operator with sudo and one public key, one unprivileged service account with neither sudo nor any key, password login disabled, and direct root SSH disabled. YAML indentation is spaces, not tabs. `<DEPLOY_USER>` keeps a real shell because the restricted forced command in step 8 is executed through it; `sudo: false` and the absent `groups` entry are what make it unprivileged.
+
+The first list entry, `- default`, is not decoration: it preserves the distribution's own default account, which on an Ubuntu Droplet is `ubuntu` and which DigitalOcean populates with the SSH keys selected in the Droplet creation panel and with sudo rights. `<DEPLOY_USER>` is therefore not necessarily the only administrator this Droplet boots with. Keeping `- default` is the safer choice — removing it changes a first-boot path you cannot re-run — but the account it creates is unreviewed until you look at it. Step 3 enumerates every account that boots with login access so the result is a recorded decision rather than a surprise.
 
 Validate the YAML with cloud-init's schema checker in a trusted Linux environment that has `cloud-init` installed. Validation checks structure, not whether the chosen username or key belongs to the intended person.
 
@@ -205,16 +298,41 @@ Wait for cloud-init to finish, then test the exact account and non-interactive s
 Run on your computer:
 
 ```bash
-ssh <DEPLOY_USER>@<VPS_IP> 'id && sudo -n true'
+ssh <ADMIN_USER>@<VPS_IP> 'id && sudo -n true'
 ```
 
 Expected: `id` reports a numeric UID other than 0, and the command exits 0 without asking for a sudo password. If it fails, use the DigitalOcean recovery console to inspect cloud-init logs and repair provisioning. Do not turn routine root SSH into the workaround.
+
+Now enumerate every account that can actually log in, because the cloud-config in step 1 is not the only thing that placed keys on this host. Public keys are not secrets, so this output is safe to review and record.
+
+Run on the VPS as <ADMIN_USER>:
+
+```bash
+awk -F: '$3 >= 1000 && $1 != "nobody" { print $1 }' /etc/passwd
+sudo find /home /root -maxdepth 3 -name authorized_keys -exec ls -l {} +
+sudo grep -rn '' /etc/sudoers.d/
+```
+
+Expected: the first command lists the interactive accounts, which normally means `<ADMIN_USER>`, `<DEPLOY_USER>`, and the distribution default account preserved by `- default`. The second lists every `authorized_keys` file with its owner and mode; each one is a way into this host. The third prints the sudo grants cloud-init created, and prints nothing if the directory is empty.
+
+Decide and record one outcome for every account other than `<ADMIN_USER>` that holds keys or sudo rights: keep it deliberately as a named recovery path, or remove its `authorized_keys` entries. An account you did not intend to grant is a second administrator with the same reach as the first, and the restricted deploy boundary later in this part does not constrain it.
+
+Then prove the service account is actually unprivileged. This is the assertion the whole deployment boundary rests on, so test it rather than assuming cloud-init did what the file said.
+
+Run on the VPS as <ADMIN_USER>:
+
+```bash
+id <DEPLOY_USER>
+sudo -l -U <DEPLOY_USER>
+```
+
+Expected: `<DEPLOY_USER>` exists, is not in the `sudo` or `admin` group, and `sudo -l -U` reports that it may not run sudo commands on this host. If it can, stop and remove the grant before any deploy credential exists; a deploy key attached to a sudo-capable account defeats the restricted helper no matter how careful the helper is.
 
 ### 4. Install the host Caddy service
 
 Use Caddy's official stable Debian/Ubuntu package first. It installs the maintained systemd service files, service account, configuration location, and standard binary.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS as <ADMIN_USER>:
 
 ```bash
 sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https curl
@@ -230,9 +348,9 @@ systemctl is-active caddy
 
 Expected: package installation succeeds and the last two commands print `enabled` and `active`.
 
-The standard Caddy binary contains only standard modules. The Cloudflare DNS provider is **not** included. Use Caddy's official [download page](https://caddyserver.com/download) to obtain a Linux binary with only `github.com/caddy-dns/cloudflare` added, or build the same selection with the official `xcaddy` procedure. Match the VPS architecture and do not add unrelated modules. Place the resulting binary as `./caddy` in `<DEPLOY_USER>`'s VPS home directory, then use Caddy's official Debian/Ubuntu custom-build support procedure so package service files remain authoritative.
+The standard Caddy binary contains only standard modules. The Cloudflare DNS provider is **not** included. Use Caddy's official [download page](https://caddyserver.com/download) to obtain a Linux binary with only `github.com/caddy-dns/cloudflare` added, or build the same selection with the official `xcaddy` procedure. Match the VPS architecture and do not add unrelated modules. Place the resulting binary as `./caddy` in `<ADMIN_USER>`'s VPS home directory, then use Caddy's official Debian/Ubuntu custom-build support procedure so package service files remain authoritative.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS as <ADMIN_USER>:
 
 ```bash
 sudo dpkg-divert --divert /usr/bin/caddy.default --rename /usr/bin/caddy
@@ -248,7 +366,7 @@ Expected: the custom binary becomes the selected alternative and the packaged `c
 
 Verify the required module before configuring DNS challenges.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS as <ADMIN_USER>:
 
 ```bash
 caddy list-modules | grep '^dns.providers.cloudflare$'
@@ -262,7 +380,7 @@ Create one Cloudflare API token for Caddy. Start from the **Edit Zone DNS** temp
 
 Create an empty root-owned environment file and open it with an editor that does not put its contents in the shell history.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS as <ADMIN_USER>:
 
 ```bash
 sudo install -o root -g root -m 600 /dev/null /etc/caddy/caddy.env
@@ -273,7 +391,7 @@ Expected: `/etc/caddy/caddy.env` remains owned by root with mode `600`. In the e
 
 Tell the packaged Caddy service to receive that file through systemd. Open its drop-in editor:
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS as <ADMIN_USER>:
 
 ```bash
 sudo systemctl edit caddy
@@ -281,7 +399,7 @@ sudo systemctl edit caddy
 
 Expected: a systemd drop-in editor opens. Add these two lines, save, and exit:
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS as <ADMIN_USER>:
 
 ```ini
 [Service]
@@ -292,7 +410,7 @@ Expected: the drop-in contains only the environment-file declaration; the token 
 
 Reload systemd and restart Caddy after the Caddyfile has been configured for a site.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS as <ADMIN_USER>:
 
 ```bash
 sudo systemctl daemon-reload
@@ -307,18 +425,22 @@ Expected: Caddy restarts without printing the token. Its Caddyfile refers to the
 
 Install Podman from the supported Ubuntu packages. Do not run the site container as a root system service.
 
-Run on the VPS as <DEPLOY_USER>:
+The runtime lane is built on Quadlet, which does not exist in every supported Ubuntu release. Quadlet requires **Podman 4.4 or newer**, and this playbook's unit additionally uses `Pull=`, `HealthOnFailure=`, and `Tmpfs=`, each of which has its own version floor. Ubuntu 22.04 LTS is still a supported release but ships Podman 3.4, where Quadlet is absent entirely and the runtime lane cannot work at all. Record the installed version as a bootstrap fact and check every key used in step 6 of Part II against `podman-systemd.unit(5)` **for that version** before writing the unit. Do not discover a missing key by debugging a service that was never generated.
+
+Run on the VPS as <ADMIN_USER>:
 
 ```bash
 sudo apt update
 sudo apt install -y podman jq
+podman --version
+man 5 podman-systemd.unit | grep -c .
 ```
 
-Expected: `podman` and the `jq` JSON parser install successfully from the configured Ubuntu repositories. The server-side deploy helper uses `jq` for exact runtime health-field validation rather than substring matching.
+Expected: `podman` and the `jq` JSON parser install successfully from the configured Ubuntu repositories; `podman --version` reports 4.4 or newer and is recorded in the launch evidence; and the Quadlet manual page exists on the host, which is the version-accurate reference for every key this playbook uses. If the version is older, stop: choose a supported Ubuntu release that carries a new enough Podman rather than hand-writing systemd units. The server-side deploy helper uses `jq` for exact runtime health-field validation rather than substring matching.
 
 Rootless Podman also requires subordinate UID and GID ranges for `<DEPLOY_USER>` and the mapping helpers that apply those ranges. Verify all four prerequisites before creating any container state.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS as <ADMIN_USER>:
 
 ```bash
 grep -E '^<DEPLOY_USER>:[0-9]+:[1-9][0-9]*$' /etc/subuid
@@ -329,9 +451,9 @@ command -v newgidmap
 
 Expected: each `grep` prints at least one well-formed range for `<DEPLOY_USER>`, and each `command -v` prints the executable path for its mapping helper. If either range is absent, stop: an administrator must first audit all existing subordinate ranges and assign unique, non-overlapping UID and GID ranges with `usermod --add-subuids` and `usermod --add-subgids`. Do not copy numeric ranges from another user or an example. If either helper is absent, install Ubuntu's supported `uidmap` package and repeat all four checks. If mappings are changed after the user has already created Podman state, stop its containers and run `podman system migrate` as `<DEPLOY_USER>` before resuming, as directed by Podman's rootless setup documentation.
 
-Rootless Podman services need a user systemd manager that remains available after logout. Enabling linger is an approved one-time sudo action for this specific service account; it does not make containers rootful.
+Rootless Podman services need a user systemd manager that remains available without a login session, because `<DEPLOY_USER>` never has one. Enabling linger is an approved one-time sudo action performed by the operator for this specific service account; it does not make containers rootful and grants the service account nothing.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS as <ADMIN_USER>:
 
 ```bash
 sudo loginctl enable-linger <DEPLOY_USER>
@@ -340,20 +462,33 @@ loginctl show-user <DEPLOY_USER> --property=Linger
 
 Expected: `Linger=yes`.
 
-Check the remaining runtime prerequisites in the rootless user context.
+#### Open the service session
 
-Run on the VPS as <DEPLOY_USER>:
+The remaining container work belongs to `<DEPLOY_USER>`, which has no password and is never an SSH destination for a human. Enter it from the operator account instead. Linger is what makes this possible without a login: it keeps `/run/user/<uid>` and the user systemd manager alive, and `XDG_RUNTIME_DIR` is how a non-login session finds them. Without that variable, every `systemctl --user` and `podman` command reports “Failed to connect to bus” even though the manager is running.
+
+Run on the VPS as <ADMIN_USER>:
+
+```bash
+sudo -iu <DEPLOY_USER>
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+```
+
+Expected: the prompt now belongs to `<DEPLOY_USER>`, `id -un` reports that account, and `sudo` is unavailable in it. Every block labelled `Run on the VPS in the <DEPLOY_USER> service session:` assumes exactly this session. Append the `export` line to the service account's `~/.bashrc` if you would rather not repeat it; the value is derived, not secret. Leave the session with `exit`.
+
+Check the remaining runtime prerequisites in that session.
+
+Run on the VPS in the <DEPLOY_USER> service session:
 
 ```bash
 podman info --format '{{.Host.CgroupsVersion}}'
 systemctl --user status
 ```
 
-Expected: the first command prints `v2`; the second connects to a working user systemd manager and reports its state rather than “Failed to connect to bus.” Stop if either prerequisite is missing.
+Expected: the first command prints `v2`; the second connects to a working user systemd manager and reports its state rather than “Failed to connect to bus.” Stop if either prerequisite is missing. Podman is being exercised here as the account that will actually run the site, which is the only context whose success means anything.
 
 ### 7. Establish the per-site filesystem contract
 
-Each site lives under one server-side allowlisted application directory:
+Each site lives under one server-side allowlisted application directory, owned by `<DEPLOY_USER>` and created in its service session. The operator account owns none of it; it reaches these paths through `sudo` or the service session, and the deploy helper reaches them as the account that owns them.
 
 ```text
 /home/<DEPLOY_USER>/apps/<APP_SLUG>/
@@ -371,7 +506,7 @@ Only lane-relevant entries are created. A static site uses `current`, `releases`
 
 ### 8. Define the restricted deployment boundary
 
-Automation must not receive a generic remote shell. A server-owned deploy helper is the only deployment entrypoint and implements a small command grammar. Its required behavior is:
+Automation must not receive a generic remote shell. A server-owned deploy helper is the only deployment entrypoint and implements a small command grammar. It is owned by root, is not writable by `<DEPLOY_USER>`, and acts only within that account's own site directories — so the account automation authenticates as cannot rewrite the program that constrains it. Its required behavior is:
 
 - Match `<APP_SLUG>` against a server-side allowlist; never trust a path supplied by the client.
 - Accept static revisions only when they are full 40-character lowercase hexadecimal Git SHAs.
@@ -390,11 +525,13 @@ The SSH credential used by GitHub Actions is attached to this restricted interfa
 
 Part I is complete only when all of these are true:
 
-- `<DEPLOY_USER>` logs in with a public key, has UID other than 0, and passes `sudo -n true`.
+- `<ADMIN_USER>` logs in with a public key, has UID other than 0, and passes `sudo -n true`.
+- `<DEPLOY_USER>` exists as a separate account, is absent from every sudo group, is refused by `sudo -l -U`, and owns its own site directories.
 - The intended Cloud Firewall is attached, operator and CI SSH scopes are separately reviewed, the chosen CI path matches the workflow runner, ports 80 and 443 are public, required outbound traffic is allowed, and no additive firewall defeats the restriction.
 - The active Caddy binary contains exactly the required Cloudflare DNS provider module, and Caddy remains the sole public HTTP/TLS listener.
 - The Cloudflare token is scoped to one zone with `Zone.Zone:Read` and `Zone.DNS:Edit`, stored outside configuration and repositories in a root-owned mode-`600` environment file.
-- `<DEPLOY_USER>` has unique subordinate ranges in both `/etc/subuid` and `/etc/subgid`, both `newuidmap` and `newgidmap` are available, Podman reports cgroup v2, and the user has a working lingering systemd manager.
+- `<DEPLOY_USER>` has unique subordinate ranges in both `/etc/subuid` and `/etc/subgid`, both `newuidmap` and `newgidmap` are available, Podman is 4.4 or newer with its version recorded, Podman reports cgroup v2 in the service session, and the account has a working lingering systemd manager.
+- Every account with UID 1000 or above has been enumerated, and each one holding an `authorized_keys` entry or sudo grant is either intended and recorded or has had its access removed.
 - The per-site layout and restricted helper contract are understood before deploy credentials are created.
 
 These checks prove bootstrap readiness, not website readiness. No DNS record, site configuration, artifact upload, container activation, production request, or rollback has been completed yet.
@@ -407,10 +544,10 @@ Preparation, server deployment, origin proof, DNS cutover, observation, and huma
 
 This is the one authoritative first-launch sequence. Begin with Gate 1 here before running either lane's server steps. Lane sections map their work into Gates 2 and 3; they do not start or reorder the common sequence.
 
-1. **Gate 1 — authority-preserving preparation:** record and test the old host and DNS rollback target; copy all required old-target records into Cloudflare; under explicit approval establish Cloudflare as registrar and authoritative DNS; and confirm authoritative answers still preserve the old target. Only after that proof may Caddy be validated/reloaded for DNS-01. Rehearse the application and prepare the static build inputs or publish the runtime image during this gate, but do not mutate or activate the server.
+1. **Gate 1 — authority-preserving preparation:** record and test the old host and DNS rollback target, enumerating every `A` and `AAAA` record published for each hostname in scope; copy all required old-target records into Cloudflare; under explicit approval establish Cloudflare as registrar and authoritative DNS; and confirm authoritative answers still preserve the old target. Only after that proof may Caddy be validated/reloaded for DNS-01. Rehearse the application and prepare the static build inputs or publish the runtime image during this gate, but do not mutate or activate the server.
 2. **Gate 2 — lane/server preparation, certificate, staging, and activation:** install the selected static Caddy site and file access, or the digest-specific rootless Quadlet and runtime Caddy site. Back up Caddy, validate it with `/etc/caddy/caddy.env`, reload it, and confirm DNS-01 produced the intended hostname certificate while public origin records still point to the old host. Only then stage the exact static SHA or runtime digest and invoke the separate `activate` verb. Pass filesystem or Podman health and localhost checks. Gate 2 does not authorize an origin-record change.
-3. **Gate 3 — pinned origin proof:** probe the new VPS by hostname with `curl --resolve` for every request. Do not follow redirects. Pin and inspect canonical HTTP and, when configured, both HTTP and HTTPS for the optional redirect hostname; only then probe the separately pinned canonical HTTPS destination. Prove static routes/assets/TLS/unknown-path behavior or parse runtime JSON for exact `status` and full `revision` equality.
-4. **Gate 4 — DNS cutover:** after explicit approval and successful Gate 3, change only the reviewed DNS-only origin record to the new VPS.
+3. **Gate 3 — pinned origin proof:** probe the new VPS by hostname with `curl --resolve` for every request, once per address family the cutover will publish. Do not follow redirects. Pin and inspect canonical HTTP and, when configured, both HTTP and HTTPS for the optional redirect hostname; only then probe the separately pinned canonical HTTPS destination. Prove static routes/assets/TLS/unknown-path behavior or parse runtime JSON for exact `status` and full `revision` equality.
+4. **Gate 4 — DNS cutover:** after explicit approval and successful Gate 3, change every reviewed DNS-only origin record for the hostname — both the `A` and the `AAAA` record when both are published — to the new VPS, and no other record. Changing one address family and leaving the other is a partial cutover that sends an unpredictable share of visitors to the old host over a certificate and release nobody proved.
 5. **Gate 5 — observation:** compare authoritative, fresh recursive, and possibly stale resolver answers; monitor both hosts; and retain the old host for the chosen window.
 6. **Gate 6 — human acceptance:** the owner checks representative production behavior after observation. Automated probes do not substitute for acceptance.
 
@@ -433,6 +570,7 @@ Record the following before changing a repository, workflow, VPS, or DNS record.
 | Database migrations and compatibility direction | Prevents an image rollback from meeting an incompatible schema |
 | Health path, exact JSON `status`/`revision` contract, and `jq` availability | Defines runtime readiness and exact release evidence at every probe layer |
 | Registrable domain, canonical hostname, optional redirect hostname, and current DNS target | Separates token scope, TLS/site routing, redirects, and cutover |
+| Every published address record — `A` **and** `AAAA` — for the canonical and any redirect hostname | A hostname answers on both address families independently; an unreviewed `AAAA` keeps part of the audience on the old host after cutover |
 | Current host rollback target | Keeps DNS rollback possible during observation |
 | Every neighboring site on the VPS | Defines shared-Caddy regression checks |
 
@@ -532,7 +670,9 @@ Expected: `npm run build` produces `out/` without runtime-only feature errors, a
 
 Do not point an Actions SSH key at an interactive shell. Before creating the deploy secret, a server administrator must implement, test, and audit the Part I helper contract for the one allowlisted site. The forced-command entry in `authorized_keys` invokes only that fixed helper; the helper parses `SSH_ORIGINAL_COMMAND` without `eval`, validates the action and revision grammar, derives all paths server-side, and rejects forwarding, PTY, agent, X11, and arbitrary commands. For static `stage`, it reads exactly one size-limited archive from standard input, validates every member before extraction, and leaves `current` untouched. Runtime `stage` accepts only an allowlisted GHCR repository plus a valid digest and performs the pull itself.
 
-Run on the VPS as <DEPLOY_USER>:
+This line belongs in `/home/<DEPLOY_USER>/.ssh/authorized_keys` — the unprivileged service account — and never in the operator account's file. That placement is half of the boundary: the forced command limits *what* the key can ask for, and the account it lives in limits *what the answer can reach*. A deploy key in `<ADMIN_USER>`'s `authorized_keys` would inherit passwordless sudo no matter how strict the helper is.
+
+Run on the VPS as <ADMIN_USER>:
 
 ```text
 restrict,command="/usr/local/libexec/site-deploy-gate" <DEPLOY_SSH_PUBLIC_KEY>
@@ -544,7 +684,7 @@ The repository intentionally does not ship a universal helper. A generic helper 
 
 Acquire the SSH host key through a trusted out-of-band path before creating `VPS_SSH_HOST_KEY`. From the DigitalOcean web console—not an unverified network SSH session—inspect the server's active Ed25519 public host key and fingerprint. Replace `<VPS_SSH_HOST>` with the exact value later stored in `VPS_HOST`.
 
-Run on the VPS as <DEPLOY_USER> through the DigitalOcean console:
+Run on the VPS as <ADMIN_USER> through the DigitalOcean console:
 
 ```bash
 sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
@@ -555,7 +695,7 @@ Expected: the first line shows the console-observed Ed25519 fingerprint, and the
 
 Before enabling the reference workflows' public-SSH exception, verify the effective SSH daemon controls from the console after the forced-command key has passed its positive and negative tests.
 
-Run on the VPS as <DEPLOY_USER> through the DigitalOcean console:
+Run on the VPS as <ADMIN_USER> through the DigitalOcean console:
 
 ```bash
 sudo sshd -T | grep -E '^(permitrootlogin no|passwordauthentication no|kbdinteractiveauthentication no|pubkeyauthentication yes)$'
@@ -569,7 +709,7 @@ Enter this Gate 2 section only after common Gate 1 has established Cloudflare au
 
 Use the multi-page/static-export variant when the build contains one HTML file per route or Next.js export output. Extensionless and directory-index lookups are allowed, but an unknown route remains a genuine HTTP 404.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS as <ADMIN_USER>:
 
 ```caddyfile
 <CANONICAL_HOST> {
@@ -587,7 +727,7 @@ Expected: after placeholder replacement and the shared validation gate below, ex
 
 Use this separate variant for a client-routed Vite/React SPA. The fallback intentionally changes unknown-path semantics: Caddy returns `index.html`, normally with HTTP 200, and the client router must render the application's not-found state.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS as <ADMIN_USER>:
 
 ```caddyfile
 <CANONICAL_HOST> {
@@ -633,33 +773,28 @@ on:
         description: Type DEPLOY
         required: true
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: production-static-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  build:
     if: >-
       github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && inputs.confirm == 'DEPLOY')
     runs-on: ubuntu-latest
-    environment: production
+    permissions:
+      contents: read
+    outputs:
+      release_sha: ${{ steps.archive.outputs.release_sha }}
+      archive: ${{ steps.archive.outputs.archive }}
+      archive_sha256: ${{ steps.archive.outputs.archive_sha256 }}
     env:
       RELEASE_SHA: ${{ github.event_name == 'push' && github.sha || inputs.revision }}
       APP_SLUG: ${{ vars.APP_SLUG }}
       BUILD_DIR: ${{ vars.STATIC_BUILD_DIR }}
-      CANONICAL_HOST: ${{ vars.CANONICAL_HOST }}
-      REGISTRABLE_DOMAIN: ${{ vars.REGISTRABLE_DOMAIN }}
-      REDIRECT_HOST: ${{ vars.REDIRECT_HOST }}
-      CI_SSH_INGRESS_MODE: ${{ vars.CI_SSH_INGRESS_MODE }}
-      VPS_ORIGIN_IP: ${{ vars.VPS_ORIGIN_IP }}
-      VPS_HOST: ${{ vars.VPS_HOST }}
-      VPS_USER: ${{ vars.VPS_USER }}
-      SMOKE_ASSET_PATH: ${{ vars.SMOKE_ASSET_PATH }}
-      EXPECTED_UNKNOWN_STATUS: ${{ vars.EXPECTED_UNKNOWN_STATUS }}
     steps:
       - name: Check out the selected revision
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -677,11 +812,6 @@ jobs:
           git merge-base --is-ancestor "$RELEASE_SHA" origin/master
           [[ "$APP_SLUG" =~ ^[a-z0-9][a-z0-9-]*$ ]]
           [[ "$BUILD_DIR" != /* && "$BUILD_DIR" != *..* ]]
-          test "$CI_SSH_INGRESS_MODE" = "reviewed-public-forced-command"
-          if [[ -n "$REDIRECT_HOST" ]]; then
-            test "$REDIRECT_HOST" != "$CANONICAL_HOST"
-            test "$REDIRECT_HOST" = "$REGISTRABLE_DOMAIN"
-          fi
 
       - name: Test, lint, and build reproducibly
         shell: bash
@@ -694,6 +824,7 @@ jobs:
           test -d "$BUILD_DIR"
 
       - name: Create revision-named archive
+        id: archive
         shell: bash
         run: |
           set -euo pipefail
@@ -702,7 +833,59 @@ jobs:
           printf '%s\n' "$RELEASE_SHA" > release/MANIFEST.git-sha
           ARCHIVE="${APP_SLUG}-${RELEASE_SHA}.tar.gz"
           tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner -czf "$ARCHIVE" -C release .
-          printf 'ARCHIVE=%s\n' "$ARCHIVE" >> "$GITHUB_ENV"
+          {
+            printf 'release_sha=%s\n' "$RELEASE_SHA"
+            printf 'archive=%s\n' "$ARCHIVE"
+            printf 'archive_sha256=%s\n' "$(sha256sum "$ARCHIVE" | cut -d ' ' -f 1)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Hand the sealed artifact to the deployment job
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: static-release-${{ steps.archive.outputs.release_sha }}
+          path: ${{ steps.archive.outputs.archive }}
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    permissions: {}
+    env:
+      RELEASE_SHA: ${{ needs.build.outputs.release_sha }}
+      ARCHIVE: ${{ needs.build.outputs.archive }}
+      ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
+      APP_SLUG: ${{ vars.APP_SLUG }}
+      CANONICAL_HOST: ${{ vars.CANONICAL_HOST }}
+      REGISTRABLE_DOMAIN: ${{ vars.REGISTRABLE_DOMAIN }}
+      REDIRECT_HOST: ${{ vars.REDIRECT_HOST }}
+      CI_SSH_INGRESS_MODE: ${{ vars.CI_SSH_INGRESS_MODE }}
+      VPS_ORIGIN_IP: ${{ vars.VPS_ORIGIN_IP }}
+      VPS_ORIGIN_IPV6: ${{ vars.VPS_ORIGIN_IPV6 }}
+      VPS_HOST: ${{ vars.VPS_HOST }}
+      VPS_USER: ${{ vars.VPS_USER }}
+      SMOKE_ASSET_PATH: ${{ vars.SMOKE_ASSET_PATH }}
+      EXPECTED_UNKNOWN_STATUS: ${{ vars.EXPECTED_UNKNOWN_STATUS }}
+    steps:
+      - name: Retrieve the exact artifact the build job sealed
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: static-release-${{ needs.build.outputs.release_sha }}
+
+      - name: Validate the deployment boundary and artifact identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$APP_SLUG" =~ ^[a-z0-9][a-z0-9-]*$ ]]
+          test "$ARCHIVE" = "${APP_SLUG}-${RELEASE_SHA}.tar.gz"
+          printf '%s  %s\n' "$ARCHIVE_SHA256" "$ARCHIVE" | sha256sum --check --strict
+          test "$CI_SSH_INGRESS_MODE" = "reviewed-public-forced-command"
+          if [[ -n "$REDIRECT_HOST" ]]; then
+            test "$REDIRECT_HOST" != "$CANONICAL_HOST"
+            test "$REDIRECT_HOST" = "$REGISTRABLE_DOMAIN"
+          fi
 
       - name: Configure the restricted SSH identity
         shell: bash
@@ -723,14 +906,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          SSH=(ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes)
+          SSH=(ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes)
           "${SSH[@]}" "$VPS_USER@$VPS_HOST" stage "$APP_SLUG" "$RELEASE_SHA" < "$ARCHIVE"
 
       - name: Activate the staged release separately
         shell: bash
         run: |
           set -euo pipefail
-          SSH=(ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes)
+          SSH=(ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes)
           active=$("${SSH[@]}" "$VPS_USER@$VPS_HOST" activate "$APP_SLUG" "$RELEASE_SHA")
           grep -F "active_revision=$RELEASE_SHA" <<<"$active"
 
@@ -738,6 +921,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          prove_canonical_https() {
+            local pin=$1
+            curl --fail --silent --show-error --resolve "$CANONICAL_HOST:443:$pin" "https://$CANONICAL_HOST/" >/dev/null
+            curl --fail --silent --show-error --head --resolve "$CANONICAL_HOST:443:$pin" "https://$CANONICAL_HOST$SMOKE_ASSET_PATH" >/dev/null
+            curl --fail --silent --show-error --proto '=https' --tlsv1.2 --resolve "$CANONICAL_HOST:443:$pin" "https://$CANONICAL_HOST/" >/dev/null
+            local unknown
+            unknown=$(curl --silent --output /dev/null --write-out '%{http_code}' --resolve "$CANONICAL_HOST:443:$pin" "https://$CANONICAL_HOST/__deployment-missing-$RELEASE_SHA")
+            test "$unknown" = "$EXPECTED_UNKNOWN_STATUS"
+          }
           if [[ -n "$REDIRECT_HOST" ]]; then
             redirect_http_headers=$(curl --silent --show-error --head --resolve "$REDIRECT_HOST:80:$VPS_ORIGIN_IP" "http://$REDIRECT_HOST/")
             grep -Eq '^HTTP/[0-9.]+ (301|308) ' <<<"$redirect_http_headers"
@@ -749,11 +941,10 @@ jobs:
           redirect_headers=$(curl --silent --show-error --head --resolve "$CANONICAL_HOST:80:$VPS_ORIGIN_IP" "http://$CANONICAL_HOST/")
           grep -Eq '^HTTP/[0-9.]+ (301|308) ' <<<"$redirect_headers"
           grep -Fqi "location: https://$CANONICAL_HOST/" <<<"$redirect_headers"
-          curl --fail --silent --show-error --resolve "$CANONICAL_HOST:443:$VPS_ORIGIN_IP" "https://$CANONICAL_HOST/" >/dev/null
-          curl --fail --silent --show-error --head --resolve "$CANONICAL_HOST:443:$VPS_ORIGIN_IP" "https://$CANONICAL_HOST$SMOKE_ASSET_PATH" >/dev/null
-          curl --fail --silent --show-error --proto '=https' --tlsv1.2 --resolve "$CANONICAL_HOST:443:$VPS_ORIGIN_IP" "https://$CANONICAL_HOST/" >/dev/null
-          unknown=$(curl --silent --output /dev/null --write-out '%{http_code}' --resolve "$CANONICAL_HOST:443:$VPS_ORIGIN_IP" "https://$CANONICAL_HOST/__deployment-missing-$RELEASE_SHA")
-          test "$unknown" = "$EXPECTED_UNKNOWN_STATUS"
+          prove_canonical_https "$VPS_ORIGIN_IP"
+          if [[ -n "$VPS_ORIGIN_IPV6" ]]; then
+            prove_canonical_https "[$VPS_ORIGIN_IPV6]"
+          fi
 
       - name: Routine normal-DNS verification after cutover only
         if: vars.DNS_CUTOVER_COMPLETE == 'true'
@@ -766,7 +957,11 @@ jobs:
           test "$unknown" = "$EXPECTED_UNKNOWN_STATUS"
 ```
 
-Expected: checks run before the build; the archive name and manifest both contain the selected full SHA; no unpinned Action executes; a live activation is allowed to finish rather than being cancelled; and the restricted helper reports that exact active SHA. The hosted deploy job stops unless the explicit public-forced-command ingress decision is recorded, and its trusted console-acquired host-key line must match `VPS_HOST`. In Gate 3, every configured redirect hop is pinned and inspected without following it before separate pinned canonical HTTPS requests prove content, the fingerprinted asset, TLS, and unknown-path behavior; no redirect can escape to normal DNS. Set `REDIRECT_HOST` to `REGISTRABLE_DOMAIN` exactly when the optional apex block is installed, and leave it empty otherwise. The normal-DNS step is explicitly routine-deploy verification and runs only after the reviewed `DNS_CUTOVER_COMPLETE` variable is `true`. GitHub repository variables are appropriate for non-secret metadata such as `VPS_HOST`, `VPS_ORIGIN_IP`, verified host-key material, paths, and expected statuses because they need reviewable configuration but not encryption; the private key remains `${{ secrets.DEPLOY_SSH_KEY }}`.
+Expected: checks run before the build; the archive name and manifest both contain the selected full SHA; no unpinned Action executes; a live activation is allowed to finish rather than being cancelled; and the restricted helper reports that exact active SHA.
+
+**Building and deploying are separate jobs, and only one of them can reach production.** The `build` job compiles untrusted third-party code — `npm ci` alone executes dependency lifecycle scripts from the whole transitive tree — so it holds `contents: read` and nothing else: no deploy key, no SSH session, no production environment. It ends by publishing the archive and its SHA-256 as job outputs. The `deploy` job holds the credential but never runs project code: it downloads that exact archive, re-derives its name from `APP_SLUG` and `RELEASE_SHA`, verifies the recorded digest, and only then opens the restricted SSH session. The digest check is what makes "the exact artifact tested by automation is the artifact activated" an enforced property rather than a claim about job ordering; `actions/download-artifact` also fails closed on a transport digest mismatch of its own. Because `environment: production` now sits on the deploy job, any required reviewer sees a finished, checksummed build before approving, instead of approving a job that has not compiled anything yet. Where a runner's dependency tree is untrusted, add `--ignore-scripts` to `npm ci` and allowlist the packages that genuinely need a build step.
+
+The hosted deploy job stops unless the explicit public-forced-command ingress decision is recorded, and its trusted console-acquired host-key line must match `VPS_HOST`. In Gate 3, every configured redirect hop is pinned and inspected without following it before separate pinned canonical HTTPS requests prove content, the smoke asset, TLS, and unknown-path behavior; no redirect can escape to normal DNS. `SMOKE_ASSET_PATH` must name a file whose path is stable across builds, such as `/favicon.ico` — a content-hashed bundle name passes once and then fails every later deploy for a reason that has nothing to do with the release. Set `REDIRECT_HOST` to `REGISTRABLE_DOMAIN` exactly when the optional apex block is installed, and leave it empty otherwise. Set `VPS_ORIGIN_IPV6` exactly when the cutover will publish an `AAAA` record: the canonical HTTPS proof then runs once per address family, because a host that answers on IPv4 is not thereby proven on IPv6. Leave it empty for an IPv4-only launch. The normal-DNS step is explicitly routine-deploy verification and runs only after the reviewed `DNS_CUTOVER_COMPLETE` variable is `true`. GitHub repository variables are appropriate for non-secret metadata such as `VPS_HOST`, `VPS_ORIGIN_IP`, `VPS_ORIGIN_IPV6`, verified host-key material, paths, and expected statuses because they need reviewable configuration but not encryption; the private key remains `${{ secrets.DEPLOY_SSH_KEY }}`.
 
 If any post-activation check fails, do not rebuild. Invoke the recorded rollback through the same restricted key, then repeat the same direct-origin `curl --resolve` checks before cutover; use normal DNS only for routine deploys after cutover.
 
@@ -780,9 +975,9 @@ Expected: the helper atomically restores the one recorded previous symlink targe
 
 ### 6. Runtime lane: install Quadlet and Caddy server prerequisites
 
-Enter this Gate 2 section only after common Gate 1 has established Cloudflare authority, authoritative answers still preserve the old target, rollback readiness is recorded, and the publish-only operation in step 7 has produced `<IMAGE_DIGEST>` without touching the server. Install the Quadlet and Caddy prerequisites before using the separate activation operation. Place the unit at `~/.config/containers/systemd/<APP_SLUG>.container`. The helper strictly parses one image reference in `image.env`, atomically updates that state file, and renders its exact digest into the Quadlet's `Image=` line without sourcing `image.env` as shell code. It records the previous value before replacement. `NoNewPrivileges`, a read-only root filesystem, and the bounded `/tmp` are the baseline; writable application state, user identity mapping, capabilities, memory limits, or additional mounts require application-specific review. Never weaken all hardening merely because one path needs to be writable. If the application has no runtime environment values, omit `EnvironmentFile=` rather than creating an empty secret file; otherwise keep `app.env` owned by `<DEPLOY_USER>` at mode `600`.
+Enter this Gate 2 section only after common Gate 1 has established Cloudflare authority, authoritative answers still preserve the old target, rollback readiness is recorded, and the publish-only operation in step 7 has produced `<IMAGE_DIGEST>` without touching the server. Install the Quadlet and Caddy prerequisites before using the separate activation operation. Place the unit at `/home/<DEPLOY_USER>/.config/containers/systemd/<APP_SLUG>.container`, written from that account's own service session so its ownership is right. The helper strictly parses one image reference in `image.env`, atomically updates that state file, and renders its exact digest into the Quadlet's `Image=` line without sourcing `image.env` as shell code. It records the previous value before replacement. `NoNewPrivileges`, a read-only root filesystem, and the bounded `/tmp` are the baseline; writable application state, user identity mapping, capabilities, memory limits, or additional mounts require application-specific review. Never weaken all hardening merely because one path needs to be writable. If the application has no runtime environment values, omit `EnvironmentFile=` rather than creating an empty secret file; otherwise keep `app.env` owned by `<DEPLOY_USER>` at mode `600`.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS in the <DEPLOY_USER> service session:
 
 ```ini
 [Unit]
@@ -798,7 +993,7 @@ EnvironmentFile=%h/apps/<APP_SLUG>/app.env
 NoNewPrivileges=true
 ReadOnly=true
 Tmpfs=/tmp:rw,size=64m
-HealthCmd=["CMD-SHELL", "wget -qO- http://127.0.0.1:<CONTAINER_PORT><HEALTH_PATH> | jq -e --arg revision \"$APP_REVISION\" 'type == \"object\" and .status == \"ok\" and .revision == $revision' >/dev/null"]
+HealthCmd=/usr/local/bin/site-healthcheck
 HealthInterval=30s
 HealthTimeout=5s
 HealthRetries=3
@@ -814,22 +1009,26 @@ TimeoutStartSec=900
 WantedBy=default.target
 ```
 
-Expected: every placeholder is replaced from evidence; the immutable bootstrap digest is present; the only published address is `127.0.0.1:<HOST_PORT>`; secrets remain in the mode-`600` `app.env`; and the generated service uses the chosen hardening. The final image contains `wget` and `jq`, and `APP_REVISION` is the full build SHA, so health becomes `healthy` only when parsed JSON has exact `status == "ok"` and exact `revision == APP_REVISION`. A reviewed application-native health binary may replace both tools only if it performs those same parsed equality checks and is exercised inside the final image.
+Expected: every placeholder is replaced from evidence; the immutable bootstrap digest is present; the only published address is `127.0.0.1:<HOST_PORT>`; secrets remain in the mode-`600` `app.env`; and the generated service uses the chosen hardening. `<HOST_PORT>` must be above 1023: a rootless user cannot bind a privileged port unless the host has been deliberately reconfigured, which this workflow does not do.
+
+The health check is an executable committed to the repository and copied into the final image, not an inline shell command. Quadlet renders `HealthCmd=` into the generated unit's `ExecStart=` line, and systemd expands `$NAME` in `ExecStart=` using the **service's** environment before Podman ever runs. `APP_REVISION` exists only in the *container's* environment, so an inline `--arg revision "$APP_REVISION"` is replaced with an empty string, the revision comparison silently compares against `""`, and `HealthOnFailure=kill` turns that into a restart loop. A self-contained executable reads the variable inside the container, where it is actually set. Confirm this directly in the generated unit below rather than assuming it: the printed `ExecStart=` must contain the literal health-check path and no expanded or empty value.
+
+The image therefore contains `wget`, `jq`, and the health-check script, and `APP_REVISION` is the full build SHA, so health becomes `healthy` only when parsed JSON has exact `status == "ok"` and exact `revision == APP_REVISION`. A reviewed application-native health binary may replace `wget` and `jq` only if it performs those same parsed equality checks, reads `APP_REVISION` from its own environment, and is exercised inside the final image.
 
 After saving the Quadlet, reload the user manager so it generates the service, but do not start it in this prerequisite gate. Do not run `systemctl enable <APP_SLUG>.service`; Quadlet generates the service and the `[Install]` section governs startup. The separate activation operation in step 7 runs `systemctl --user start <APP_SLUG>.service` on first launch or restart on later deploys.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS in the <DEPLOY_USER> service session:
 
 ```bash
 systemctl --user daemon-reload
 systemctl --user cat <APP_SLUG>.service
 ```
 
-Expected: the user manager generates `<APP_SLUG>.service` from the reviewed Quadlet and prints the generated unit, but no container has been started or activated yet; no root system service or public container port is created.
+Expected: the user manager generates `<APP_SLUG>.service` from the reviewed Quadlet and prints the generated unit, but no container has been started or activated yet; no root system service or public container port is created. Read the generated `ExecStart=` line and confirm that `--health-cmd` names the in-image executable and that no `$`-prefixed value was consumed by systemd. If Quadlet prints an unsupported-key warning instead of generating the service, the installed Podman predates one of the keys above; recheck the version floor recorded in Part I before editing the unit.
 
 Host Caddy terminates TLS and proxies to the one loopback port. The container does not obtain certificates or publish ports 80/443.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS as <ADMIN_USER>:
 
 ```caddyfile
 <CANONICAL_HOST> {
@@ -873,12 +1072,28 @@ ENV APP_REVISION=${REVISION}
 LABEL org.opencontainers.image.source="https://github.com/<GITHUB_REPOSITORY>" \
       org.opencontainers.image.revision="${REVISION}"
 COPY --from=build --chown=<NON_ROOT_UID>:<NON_ROOT_GID> /app/<RUNTIME_ARTIFACTS> ./
+COPY <HEALTHCHECK_SCRIPT_PATH> /usr/local/bin/site-healthcheck
 USER <NON_ROOT_UID>:<NON_ROOT_GID>
 EXPOSE <CONTAINER_PORT>
 CMD ["<RUNTIME_EXECUTABLE>", "<RUNTIME_ARGUMENT>"]
 ```
 
 Expected: the selected base is supported and digest-pinned; a clean build uses the lockfile; the final image has no compiler or unnecessary source material; `podman inspect` reports a non-root user, the OCI source URL, and the full Git revision; `APP_REVISION` is that same full SHA; the process listens on `<CONTAINER_PORT>`; and `<HEALTH_PATH>` returns the exact JSON contract consumed by the Quadlet health check. The exact base, user-creation mechanism, runtime artifacts, health-tool installation, and command are application-specific and require image inspection rather than cargo-cult substitution.
+
+Commit the health-check script at `<HEALTHCHECK_SCRIPT_PATH>` with mode `0755` so the plain `COPY` above preserves its executable bit, and keep the check self-contained: it reads `APP_REVISION` from the container environment rather than receiving it from the unit file. This is the executable that step 6's `HealthCmd=` names.
+
+Run on your computer:
+
+```bash
+#!/bin/sh
+# <HEALTHCHECK_SCRIPT_PATH> — committed executable, mode 0755.
+set -eu
+wget -qO- "http://127.0.0.1:<CONTAINER_PORT><HEALTH_PATH>" \
+  | jq -e --arg revision "$APP_REVISION" \
+      'type == "object" and .status == "ok" and .revision == $revision' >/dev/null
+```
+
+Expected: the script exits 0 only when the application's own health response parses as JSON whose `status` is exactly `ok` and whose `revision` is exactly the full 40-character build SHA baked into the image. Run it once inside the built image before publishing—`podman run --rm --entrypoint /usr/local/bin/site-healthcheck <IMAGE>` cannot reach a stopped server, so exercise it against a running container—and confirm both `wget` and `jq` exist in the final image.
 
 This workflow makes image publication and server activation separate operations. A push to `master` tests, builds, and publishes only; it never holds the deploy key and never activates a server. Record the resulting full SHA and digest, complete step 6's Quadlet/Caddy prerequisite and step 8's validation gate, then use a guarded manual `activate` dispatch for that already-published digest. The publish job grants only `contents: read` and `packages: write`; the activation job grants only `contents: read` and `packages: read`. Production operations are serialized and never deploy `latest`.
 
@@ -1004,6 +1219,7 @@ jobs:
       CI_SSH_INGRESS_MODE: ${{ vars.CI_SSH_INGRESS_MODE }}
       HEALTH_PATH: ${{ vars.HEALTH_PATH }}
       VPS_ORIGIN_IP: ${{ vars.VPS_ORIGIN_IP }}
+      VPS_ORIGIN_IPV6: ${{ vars.VPS_ORIGIN_IPV6 }}
       VPS_HOST: ${{ vars.VPS_HOST }}
       VPS_USER: ${{ vars.VPS_USER }}
     steps:
@@ -1063,7 +1279,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          SSH=(ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes)
+          SSH=(ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes)
           staged=$("${SSH[@]}" "$VPS_USER@$VPS_HOST" stage "$APP_SLUG" "$IMAGE_REF")
           grep -F "staged_revision=$RELEASE_SHA" <<<"$staged"
 
@@ -1071,7 +1287,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          SSH=(ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes)
+          SSH=(ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes)
           active=$("${SSH[@]}" "$VPS_USER@$VPS_HOST" activate "$APP_SLUG" "$IMAGE_REF")
           grep -F "active_image=$IMAGE_REF" <<<"$active"
 
@@ -1091,8 +1307,15 @@ jobs:
           canonical_redirect_headers=$(curl --silent --show-error --head --resolve "$CANONICAL_HOST:80:$VPS_ORIGIN_IP" "http://$CANONICAL_HOST/")
           grep -Eq '^HTTP/[0-9.]+ (301|308) ' <<<"$canonical_redirect_headers"
           grep -Fqi "location: https://$CANONICAL_HOST/" <<<"$canonical_redirect_headers"
-          health=$(curl --fail --silent --show-error --resolve "$CANONICAL_HOST:443:$VPS_ORIGIN_IP" "https://$CANONICAL_HOST$HEALTH_PATH")
-          jq -e --arg revision "$RELEASE_SHA" 'type == "object" and .status == "ok" and .revision == $revision' <<<"$health" >/dev/null
+          prove_canonical_health() {
+            local pin=$1 health
+            health=$(curl --fail --silent --show-error --resolve "$CANONICAL_HOST:443:$pin" "https://$CANONICAL_HOST$HEALTH_PATH")
+            jq -e --arg revision "$RELEASE_SHA" 'type == "object" and .status == "ok" and .revision == $revision' <<<"$health" >/dev/null
+          }
+          prove_canonical_health "$VPS_ORIGIN_IP"
+          if [[ -n "$VPS_ORIGIN_IPV6" ]]; then
+            prove_canonical_health "[$VPS_ORIGIN_IPV6]"
+          fi
 
       - name: Routine normal-DNS verification after cutover only
         if: vars.DNS_CUTOVER_COMPLETE == 'true'
@@ -1104,11 +1327,11 @@ jobs:
           jq -e --arg revision "$RELEASE_SHA" 'type == "object" and .status == "ok" and .revision == $revision' <<<"$health" >/dev/null
 ```
 
-Expected: the publish operation passes tests and lint before the push, uses four full-SHA-pinned Actions, authenticates to GHCR with `GITHUB_TOKEN`, tags the image with the full Git SHA, records a valid `steps.push.outputs.digest`, and has no deploy key or activation step. Only a separate guarded `activate` dispatch can receive the deploy key. That job checks out the requested full SHA, proves it is on `origin/master`, authenticates with read-only package access, and proves the SHA tag resolves to the supplied digest before the helper stages it. The helper then verifies the digest's OCI revision before changing service state. The hosted activation stops unless the public-forced-command ingress decision and trusted host-key line are present. On first launch, optional redirect hops and canonical HTTP are pinned and inspected before separately pinned canonical HTTPS health JSON is parsed for exact `status` and `revision` equality. The routine normal-DNS probe performs the same exact JSON check only after the reviewed `DNS_CUTOVER_COMPLETE` variable is `true`; `jq` availability is asserted in both runner paths.
+Expected: the publish operation passes tests and lint before the push, uses four full-SHA-pinned Actions, authenticates to GHCR with `GITHUB_TOKEN`, tags the image with the full Git SHA, records a valid `steps.push.outputs.digest`, and has no deploy key or activation step. Only a separate guarded `activate` dispatch can receive the deploy key. That job checks out the requested full SHA, proves it is on `origin/master`, authenticates with read-only package access, and proves the SHA tag resolves to the supplied digest before the helper stages it. The helper then verifies the digest's OCI revision before changing service state. The hosted activation stops unless the public-forced-command ingress decision and trusted host-key line are present. On first launch, optional redirect hops and canonical HTTP are pinned and inspected before separately pinned canonical HTTPS health JSON is parsed for exact `status` and `revision` equality, once per address family the cutover will publish; set `VPS_ORIGIN_IPV6` exactly when an `AAAA` record is planned and leave it empty otherwise. The routine normal-DNS probe performs the same exact JSON check only after the reviewed `DNS_CUTOVER_COMPLETE` variable is `true`; `jq` availability is asserted in both runner paths.
 
 Public GHCR images can be pulled anonymously. A private image requires server-side authentication under GitHub's current registry rules: use a dedicated classic personal access token limited to `read:packages` (and authorize organization SSO if required), never the broader `repo`, `write:packages`, or `delete:packages` scopes for a pull-only server. Store it only in the rootless Podman user's auth file, not in the Quadlet, environment file, command argument, or Actions secret.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS in the <DEPLOY_USER> service session:
 
 ```bash
 umask 077
@@ -1119,7 +1342,7 @@ unset GHCR_PULL_TOKEN
 chmod 600 "$HOME/.config/containers/auth.json"
 ```
 
-Expected: Podman reports login success without displaying the token, and `$HOME/.config/containers/auth.json` is owned by `<DEPLOY_USER>` with mode `600`. The audited runtime `stage` action passes this path to its explicit `podman pull --authfile ...` invocation. The container Quadlet needs no registry credential because `Pull=never` starts only the already-staged local digest. Public images omit the login and pull anonymously.
+Expected: Podman reports login success without displaying the token, and `$HOME/.config/containers/auth.json` is owned by `<DEPLOY_USER>` with mode `600`. The operator account never holds this credential; only the account that pulls the image does. The audited runtime `stage` action passes this path to its explicit `podman pull --authfile ...` invocation. The container Quadlet needs no registry credential because `Pull=never` starts only the already-staged local digest. Public images omit the login and pull anonymously.
 
 The audited helper executes runtime activation only after step 6 is complete, in this order: validate and pull the allowlisted `ghcr.io/<GITHUB_REPOSITORY>@<IMAGE_DIGEST>`; inspect its source/revision labels and require the exact requested full SHA; record the currently active digest; atomically update the strictly parsed `image.env` and render only that digest into the Quadlet; run `systemctl --user daemon-reload`; restart the generated service; wait for Podman health; fetch `127.0.0.1:<HOST_PORT><HEALTH_PATH>`; use server-installed `jq -e --arg revision "$inspected_revision" 'type == "object" and .status == "ok" and .revision == $revision'` to require exact localhost JSON equality; and only then report the active image. The workflow has already proved master ancestry and SHA-tag-to-digest resolution, then uses `curl --resolve` to prove the hostname with the same JSON contract without depending on public DNS. `Pull=never` ensures the service uses the digest explicitly staged by the helper rather than pulling implicitly during restart.
 
@@ -1139,7 +1362,7 @@ Expected: the helper restores the previous digest in the Quadlet, reloads the us
 
 Every selected static or runtime primary site block must be keyed by `<CANONICAL_HOST>`. `<DOMAIN>` remains the registrable zone and token scope. Only when `<CANONICAL_HOST>` differs from `<DOMAIN>` **and** the owner has approved the registrable-domain apex as a redirect hostname, add this optional block beside the selected primary block. Otherwise omit it and leave the workflows' `REDIRECT_HOST` variable empty.
 
-Run on the VPS as <DEPLOY_USER> only for the approved optional apex redirect:
+Run on the VPS as <ADMIN_USER> only for the approved optional apex redirect:
 
 ```caddyfile
 <DOMAIN> {
@@ -1154,7 +1377,7 @@ Expected: `<DOMAIN>` has its own DNS-01 certificate and redirects HTTPS requests
 
 Common Gate 1 is a hard prerequisite to this Gate 2 mutation: Cloudflare authority must already be confirmed while authoritative records still preserve the old target and rollback. Back up the active configuration before editing it. Before every reload, validate the complete Caddyfile, including all neighboring sites. The validation process must load the same reviewed Cloudflare environment file documented in Part I so `{env.CF_API_TOKEN}` can be provisioned without placing or printing the token in the Caddyfile or command. In the sequence below, run the first line before the edit and the last two lines after the edit. The fixed backup filename is only the immediately previous copy; prefer a timestamped or configuration-managed history whenever multiple changes are in flight.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS as <ADMIN_USER>:
 
 ```bash
 sudo cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.backup
@@ -1163,6 +1386,28 @@ sudo systemctl reload caddy
 ```
 
 Expected: Gate 1 authority and old-target preservation have already been proved; the backup exists; validation reads `/etc/caddy/caddy.env` without displaying token values; validation succeeds before reload; and reload exits 0. If validation fails, do not run the reload. Separately confirm that the `caddy` service user can traverse and read required site files and that the packaged service receives `/etc/caddy/caddy.env` through the Part I systemd drop-in; successful root-run validation does not prove either service-time permission. Before artifact staging or activation, confirm the reload obtained the hostname certificate through DNS-01. If a reload harms any site, restore the reviewed backup, validate it with the same `--envfile`, reload it, and probe every hostname again.
+
+#### Certificate authority limits during rehearsal
+
+Every reload that introduces a new hostname asks the certificate authority for a real certificate. Let's Encrypt — Caddy's default issuer — limits both how many identical certificates one hostname set may receive in a rolling window and how many validation failures an account may accumulate per hour. Repeatedly rehearsing Gate 2 against the same production hostname therefore has a budget, and exhausting it blocks issuance for hours or days at exactly the moment a launch needs it. Read the current limits before planning repeated rehearsals; the published numbers change, which is why none are copied here.
+
+Two consequences shape the work:
+
+- **Failed challenges are not free.** A wrong token scope, a missing `dns.providers.cloudflare` module, or a `CAA` record that forbids the issuer each consume failure budget. Verify the token, the module, and `CAA` before the first reload rather than discovering them through repeated ACME attempts.
+- **Iterate against the staging endpoint, prove against production.** While you are still debugging DNS-01 mechanics, add the staging CA to the selected site block's `tls` stanza, reload, and confirm a certificate is issued at all.
+
+Run on the VPS as <ADMIN_USER> only while rehearsing the challenge:
+
+```caddyfile
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+		ca https://acme-staging-v02.api.letsencrypt.org/directory
+	}
+```
+
+Expected: the temporary stanza replaces only the `tls` block inside the site you are debugging, and a reload obtains a staging certificate without touching the production issuance budget.
+
+**A staging certificate cannot satisfy any gate in this playbook.** It is deliberately not publicly trusted, so every pinned-origin `curl` in Gate 3 fails certificate validation against it — and reaching for `--insecure` to get past that would delete the exact property Gate 3 exists to prove. Remove the `ca` line as soon as the challenge mechanism works, reload, confirm a publicly trusted certificate was issued for `<CANONICAL_HOST>`, and record that switch in the launch evidence before entering Gate 3.
 
 ### 9. Execute the common first-launch and DNS gates
 
@@ -1206,7 +1451,19 @@ curl --fail --silent --show-error --proto '=https' --tlsv1.2 --resolve '<CANONIC
 curl --silent --output /dev/null --write-out '%{http_code}\n' --resolve '<CANONICAL_HOST>:443:<VPS_IP>' 'https://<CANONICAL_HOST><UNKNOWN_PATH>'
 ```
 
-Expected: the separately pinned HTTPS requests prove the new VPS presents a valid certificate for `<CANONICAL_HOST>`, negotiates at least TLS 1.2, and serves the root and known asset. The unknown path matches the selected multi-page or SPA contract before DNS changes. Every public-hostname request names its requested hostname and port at the new origin with `--resolve`.
+Expected: the separately pinned HTTPS requests prove the new VPS presents a valid certificate for `<CANONICAL_HOST>`, negotiates at least TLS 1.2, and serves the root and known asset. The unknown path matches the selected multi-page or SPA contract before DNS changes. Every public-hostname request names its requested hostname and port at the new origin with `--resolve`. `<KNOWN_ASSET_PATH>` must be a path whose name does not change between builds, such as `/favicon.ico`; a content-hashed bundle filename stops existing at the next release and turns this proof into a false failure.
+
+If the cutover will publish an `AAAA` record, repeat the whole canonical HTTPS set over IPv6 before proceeding. Pinning only IPv4 proves one of the two paths the public will actually take.
+
+Run on your computer:
+
+```bash
+curl --fail --silent --show-error --resolve '<CANONICAL_HOST>:443:[<VPS_IPV6>]' 'https://<CANONICAL_HOST>/' >/dev/null
+curl --fail --silent --show-error --head --resolve '<CANONICAL_HOST>:443:[<VPS_IPV6>]' 'https://<CANONICAL_HOST><KNOWN_ASSET_PATH>'
+curl --silent --output /dev/null --write-out '%{http_code}\n' --resolve '<CANONICAL_HOST>:443:[<VPS_IPV6>]' 'https://<CANONICAL_HOST><UNKNOWN_PATH>'
+```
+
+Expected: identical certificate, content, and unknown-path results over IPv6. A failure here means the VPS, the firewall, or Caddy is not reachable on the address family you are about to publish; resolve it before Gate 4 rather than after. Skip this block entirely — and publish no `AAAA` record — when the launch is deliberately IPv4-only.
 
 For a runtime origin, the pre-DNS proof must cover both health and the exact full Git revision served by the new digest.
 
@@ -1218,20 +1475,23 @@ health=$(curl --fail --silent --show-error --resolve '<CANONICAL_HOST>:443:<VPS_
 jq -e --arg revision '<GIT_SHA>' 'type == "object" and .status == "ok" and .revision == $revision' <<<"$health" >/dev/null
 ```
 
-Expected: `jq` is available, the new VPS presents a valid canonical certificate, and parsed health JSON has exact `status == "ok"` and exact `revision == <GIT_SHA>` equality. This proof does not query normal DNS.
+Expected: `jq` is available, the new VPS presents a valid canonical certificate, and parsed health JSON has exact `status == "ok"` and exact `revision == <GIT_SHA>` equality. This proof does not query normal DNS. When an `AAAA` record will be published, repeat the same request with `--resolve '<CANONICAL_HOST>:443:[<VPS_IPV6>]'` and require the same parsed equality before Gate 4.
 
 After the approved record change, compare authoritative and recursive answers instead of treating one resolver as universal truth. The unmodified-hostname `curl` below is a post-cutover observation only. In both GitHub Actions patterns, equivalent normal-DNS application probes are explicitly routine-deploy checks guarded by `DNS_CUTOVER_COMPLETE == 'true'`; they are never first-launch origin proof.
 
 Run on your computer:
 
 ```bash
-dig +short <CANONICAL_HOST> @<CLOUDFLARE_AUTHORITATIVE_NAMESERVER>
-dig +short <CANONICAL_HOST> @1.1.1.1
-dig +short <CANONICAL_HOST>
+dig +short A <CANONICAL_HOST> @<CLOUDFLARE_AUTHORITATIVE_NAMESERVER>
+dig +short AAAA <CANONICAL_HOST> @<CLOUDFLARE_AUTHORITATIVE_NAMESERVER>
+dig +short A <CANONICAL_HOST> @1.1.1.1
+dig +short AAAA <CANONICAL_HOST> @1.1.1.1
+dig +short A <CANONICAL_HOST>
+dig +short AAAA <CANONICAL_HOST>
 curl --fail --silent --show-error 'https://<CANONICAL_HOST>/' >/dev/null
 ```
 
-Expected: the authoritative answer shows the reviewed new target first; fresh recursive answers converge according to TTL; a local resolver may temporarily show the old target; and HTTPS stays healthy throughout. Retain the old host until the entire observation window and human acceptance are complete.
+Expected: both address families are queried explicitly, because a bare `dig` returns only `A` and would hide a stale `AAAA` still pointing at the old host. The authoritative answers show the reviewed new target first and return nothing for a family you deliberately do not publish; fresh recursive answers converge according to TTL; a local resolver may temporarily show the old target; and HTTPS stays healthy throughout. Retain the old host until the entire observation window and human acceptance are complete.
 
 For a runtime site, also prove the exact revision through routine normal DNS after cutover.
 
@@ -1253,7 +1513,7 @@ Routine operation preserves the same evidence boundaries as launch. A green buil
 
 For every static deploy, record the workflow URL, full Git SHA, helper-reported active SHA, route and asset probes, redirect/TLS result, unknown-path behavior, previous SHA, and human acceptance. For every runtime deploy, record the workflow URL, full Git SHA, GHCR digest, OCI revision label, active Quadlet digest, Podman health, localhost probe, public health revision, previous digest, and human acceptance.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS in the <DEPLOY_USER> service session:
 
 ```bash
 readlink -f /home/<DEPLOY_USER>/apps/<APP_SLUG>/current
@@ -1265,7 +1525,7 @@ cat /home/<DEPLOY_USER>/apps/<APP_SLUG>/rollback/<STATIC_ROLLBACK_RECORD>
 
 Expected: for a static site, `current` resolves to the deployed full-SHA directory. The first activation has one release and no prior target; every later `activate` completion has exactly two release directories—current plus the rollback target—and the rollback record names that previous SHA. The `rollback` verb atomically swaps back to the recorded target while retaining the same two directories. These paths do not apply to a runtime-only site.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS in the <DEPLOY_USER> service session:
 
 ```bash
 systemctl --user status <APP_SLUG>.service --no-pager
@@ -1285,7 +1545,7 @@ Expected: for a runtime site, the user service is active; exactly the intended c
 
 Inspect disk use before every pruning decision. Static pruning is already the completion phase of the allowlisted `activate` verb: it leaves one release after the first activation and exactly current plus one rollback release thereafter. Runtime retention must preserve the active digest and one tested rollback digest; additional unreferenced images may be removed only after comparing them with the Quadlet and rollback record. Never run a broad prune while another deployment is building, pulling, or rolling back.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS in the <DEPLOY_USER> service session:
 
 ```bash
 df -h /home /var/lib/caddy
@@ -1293,10 +1553,15 @@ du -sh /home/<DEPLOY_USER>/apps/<APP_SLUG>/*
 podman system df
 podman image list --digests
 journalctl --user -u <APP_SLUG>.service --disk-usage
+```
+
+Run on the VPS as <ADMIN_USER>:
+
+```bash
 sudo journalctl -u caddy --since '24 hours ago' --no-pager
 ```
 
-Expected: filesystem headroom is known; current and rollback artifacts are identified before deletion; container storage has an attributable size; and Caddy/application logs can be reviewed without exposing credentials. The already-documented bounded static pruning occurs only inside an exactly approved `activate`; any manual static deletion, runtime image pruning, or broader prune remains a separate destructive approval gate and is not an automatic response to this inspection.
+Expected: filesystem headroom is known; current and rollback artifacts are identified before deletion; container storage has an attributable size; and Caddy/application logs can be reviewed without exposing credentials. Site storage and the host Caddy journal are read by different accounts because they belong to different accounts. The already-documented bounded static pruning occurs only inside an exactly approved `activate`; any manual static deletion, runtime image pruning, or broader prune remains a separate destructive approval gate and is not an automatic response to this inspection.
 
 ### Certificates, credentials, and patching
 
@@ -1304,7 +1569,7 @@ Monitor Caddy logs and public certificate dates; alert before expiry rather than
 
 Review supported Ubuntu, Caddy, the Cloudflare DNS module, and Podman updates on a schedule. Take backups and verify rollback first; patch in a maintenance window; re-run module, Caddy, rootless Podman, site, and neighboring-site checks afterward. Package availability does not itself authorize installation or restart.
 
-Run on the VPS as <DEPLOY_USER>:
+Run on the VPS as <ADMIN_USER>:
 
 ```bash
 systemctl is-active caddy
@@ -1365,10 +1630,12 @@ A template is not authorization and is not self-validating. Replace every placeh
 - **A Next static extensionless route returns 404:** confirm `out/` actually contains the route as `<route>.html` or `<route>/index.html`, then use the multi-page lookup order. Fix export configuration if the file is absent.
 - **Old HTML requests deleted chunks:** remove immutable caching from HTML and manifests, require revalidation, confirm only fingerprinted assets get immutable caching, and roll back to the retained release if users are broken.
 - **Cloudflare reports token or DNS-challenge errors:** verify the token has `Zone.Zone:Read` and `Zone.DNS:Edit` on exactly `<DOMAIN>`, that Caddy received `CF_API_TOKEN`, and that it was not pasted into the Caddyfile or logs.
+- **The challenge succeeds but issuance is refused or throttled:** check the zone's `CAA` records, which can forbid the issuer outright, and check whether repeated rehearsals exhausted the certificate authority's duplicate-certificate or failed-validation budget. Fix `CAA` first, then wait out the window rather than retrying into it; rehearse further work against the staging endpoint described in Part II, step 8.
 - **Caddy cannot find `dns.providers.cloudflare`:** confirm the custom binary is the selected alternative and rebuild or download it with only `github.com/caddy-dns/cloudflare`.
+- **Only some visitors see the new site after cutover:** query `A` and `AAAA` separately for the canonical and redirect hostnames. A hostname resolves on each address family independently, so an `AAAA` left pointing at the old host silently splits the audience while every IPv4 check passes. Change every reviewed address record or publish none of the family.
 - **DNS appears inconsistent after cutover:** compare the authoritative nameserver, a fresh recursive resolver, and the local cache; respect the previous TTL and keep both hosts healthy during the observation window.
-- **Quadlet does not generate the service:** verify the file is at `~/.config/containers/systemd/<APP_SLUG>.container` for `<DEPLOY_USER>`, run `systemctl --user daemon-reload`, and inspect the user manager's generator errors. Do not move it to the root system directory as a shortcut.
-- **Rootless systemd cannot connect to its bus after logout:** confirm the command is running as `<DEPLOY_USER>` and `loginctl show-user <DEPLOY_USER> --property=Linger` reports `yes`.
+- **Quadlet does not generate the service:** verify the file is at `/home/<DEPLOY_USER>/.config/containers/systemd/<APP_SLUG>.container` and is owned by `<DEPLOY_USER>` rather than by the operator account after an edit made with `sudo`, run `systemctl --user daemon-reload`, and inspect the user manager's generator errors. Do not move it to the root system directory as a shortcut.
+- **Rootless systemd cannot connect to its bus after logout:** confirm the command is running as `<DEPLOY_USER>`, that `XDG_RUNTIME_DIR` is exported as described in Part I, step 6, and that `loginctl show-user <DEPLOY_USER> --property=Linger` reports `yes`. A `sudo -iu` session does not set that variable for you.
 - **Podman reports cgroup v1:** stop. Quadlet requires cgroup v2; use a supported VPS image/configuration rather than bypassing the prerequisite.
 - **GHCR pull is unauthorized:** public packages need no login; private packages require the rootless user's restrictive auth file and a classic PAT limited to `read:packages`, with organization SSO authorization when applicable. Confirm the package grants the intended account access.
 - **The image stays unhealthy:** run the configured health command inside the final image, confirm its binary exists, inspect the application log and read-only filesystem needs, and verify that the health path does not depend on unavailable external systems.
@@ -1409,6 +1676,7 @@ Authoritative primary documentation for this playbook:
 - [Caddy command line](https://caddyserver.com/docs/command-line) — configuration validation and module inspection.
 - [Caddy `reverse_proxy`](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) — host reverse-proxy behavior and configuration.
 - [Caddy Cloudflare DNS module](https://github.com/caddy-dns/cloudflare) — module name and Cloudflare credential behavior.
+- [Let's Encrypt rate limits](https://letsencrypt.org/docs/rate-limits/) — current duplicate-certificate and failed-validation budgets, and the staging environment.
 - [Podman Quadlet and systemd units](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html) — rootless search paths, generation, and systemd integration.
 - [Podman container Quadlet units](https://docs.podman.io/en/latest/markdown/podman-container.unit.5.html) — container keys, health checks, ports, pull policy, and hardening.
 - [Podman rootless setup and use](https://github.com/containers/podman/blob/main/docs/tutorials/rootless_tutorial.md) — subordinate-ID, mapping-helper, and rootless prerequisites.

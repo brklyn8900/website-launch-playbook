@@ -22,9 +22,17 @@ Do not treat approval for preparation as approval to deploy, deployment as appro
 
 Resolve one complete document pair before giving launch instructions:
 
-1. Check beside this installed skill for both `references/WEBSITE-LAUNCH-PLAYBOOK.md` and `references/ADMIN-GUIDE.md`. If both exist, read both completely and use them.
-2. Otherwise check for both `../../README.md` and `../../ADMIN-GUIDE.md` relative to this repository skill. If both exist, read both completely and use them.
+1. Check beside this installed skill for both `references/WEBSITE-LAUNCH-PLAYBOOK.md` and `references/ADMIN-GUIDE.md`. If both exist, use that pair.
+2. Otherwise check for both `../../README.md` and `../../ADMIN-GUIDE.md` relative to this repository skill. If both exist, use that pair.
 3. If neither pair is complete, stop and request the missing documents.
+
+Read the administrator guide completely; it is short and every section carries authority boundaries. Read the playbook by lane rather than end to end, in this order:
+
+1. Always read everything through Part I, plus Part II's authoritative first-launch gates, evidence, and rehearsal sections. Discovery and the lane decision depend on them, so no launch advice is safe without them.
+2. Then read only the selected lane's sections in Part II, plus the shared Caddy validation gate and the common DNS gates that follow them.
+3. Read the other lane's sections when the lane decision changes or is contested, Part III when the task is operational rather than a first launch, and the troubleshooting and glossary sections whenever a symptom or term appears.
+
+This is a reading order, not permission to guess. Read the whole playbook whenever the sections above disagree, a cited value cannot be found where expected, or the task does not fit one lane.
 
 Never mix one installed reference with one repository document. Never fetch an unpinned network copy. Treat the playbook as technical authority and the administrator guide as authority for human-owned actions and checkpoints. Read repository-level instructions too; they can narrow authority but cannot weaken this contract.
 
@@ -49,7 +57,7 @@ Resolve at least:
 - Registrable domain, canonical host, optional redirect host, current DNS, old target, and owner.
 - Build output, route/asset/404 behavior, and whether a process must continue after build.
 - Persistent data, writable paths, migrations, secrets by name and destination, and neighboring sites.
-- VPS, deploy user, Caddy, firewall, runner ingress, host-key proof, Podman, and port state.
+- VPS, operator account, unprivileged deploy account, Caddy, firewall, runner ingress, host-key proof, Podman, and port state.
 - Active and rollback SHA or digest, observation window, completed approvals, and current launch state.
 
 Choose the lane from demonstrated behavior:
@@ -75,8 +83,8 @@ Use the README's exact authoritative gates in this order:
 
 1. **Gate 1 — authority-preserving preparation:** record and test the old host and DNS rollback target, establish Cloudflare authority only under explicit approval, prove authoritative DNS still preserves the old target, and rehearse or build without server activation.
 2. **Gate 2 — lane/server preparation, certificate, staging, and activation:** only after Gate 1, validate and reload Caddy while origin DNS still points to the old host, prove the certificate, stage and separately activate the exact SHA or digest, and pass localhost checks.
-3. **Gate 3 — pinned origin proof:** pin every hostname request to the new VPS, inspect redirects without following them, and prove the exact static behavior or runtime health/revision contract.
-4. **Gate 4 — DNS cutover:** only after Gate 3 and separate approval, change the one reviewed DNS-only origin record.
+3. **Gate 3 — pinned origin proof:** pin every hostname request to the new VPS once per address family the cutover will publish, inspect redirects without following them, and prove the exact static behavior or runtime health/revision contract.
+4. **Gate 4 — DNS cutover:** only after Gate 3 and separate approval, change every reviewed DNS-only origin record for the hostname — `A` and `AAAA` when both are published — and nothing else.
 5. **Gate 5 — observation:** compare authoritative, fresh, and stale answers; monitor both hosts; retain the old host for the chosen window.
 6. **Gate 6 — human acceptance:** after observation, the named owner checks representative production behavior.
 
@@ -137,12 +145,13 @@ Stop when any required safety proof is missing, including:
 - A clean, exact Git-root and revision record.
 - An active rollback SHA, digest, or DNS target.
 - Console-observed SSH host-key proof and strict client verification.
+- A deploy credential bound to an account that cannot use `sudo`.
 - Clear runner ingress and host/cloud firewall treatment.
 - Immutable runtime digest and full-revision health proof.
-- Pinned-origin proof before public DNS cutover.
+- Pinned-origin proof before public DNS cutover, covering every address family that cutover will publish.
 - Explicit authority for the next mutation.
 
-Never substitute root SSH, a public workload port, a generic deploy shell, a mutable image tag, a credential in command arguments, skipped Caddy validation, or normal-DNS checks for pinned-origin proof. Preserve the old target until observation and human acceptance close the rollback window.
+Never substitute root SSH, a deploy key in a sudo-capable account, a public workload port, a generic deploy shell, a mutable image tag, a credential in command arguments, skipped Caddy validation, or normal-DNS checks for pinned-origin proof. Preserve the old target until observation and human acceptance close the rollback window.
 
 ## Leave the handoff
 

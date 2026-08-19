@@ -162,7 +162,7 @@ The registrable domain and canonical hostname are different concepts. For exampl
 
 - Framework and package manager.
 - Committed lockfile.
-- proven build, test, and lint commands.
+- Proven build, test, and lint commands.
 - Build output directory.
 - Routes, assets, and expected 404 behavior.
 - Any SSR, API routes, server actions, WebSockets, queues, workers, or scheduled processes.
@@ -177,7 +177,7 @@ React alone is not runtime evidence.
 
 ### 3. Record infrastructure state
 
-- Existing VPS or planned VPS, region, public IP, and deploy user.
+- Existing VPS or planned VPS, region, public IP, operator account, and unprivileged deploy account.
 - Approved GitHub Actions runner ingress source and firewall treatment.
 - Current Caddy, Podman, systemd, firewall, and SSH state.
 - Existing sites and reserved localhost ports on the VPS.
@@ -212,8 +212,8 @@ This phase creates the shared host foundation. Follow the cloud-init and bootstr
 1. Create a dedicated SSH keypair for administrator access if an appropriate one does not already exist.
 2. Protect the private key locally and back it up according to your organization's policy.
 3. Put only the public key into the cloud-init template.
-4. Choose the non-root deploy user.
-5. Confirm the user will have deliberate `sudo` access while routine SSH as root remains disabled.
+4. Choose two account names: the non-root operator account you will SSH into, and the separate unprivileged account that will own the sites and receive automated deploys.
+5. Confirm the operator account will have deliberate `sudo` access, that the deploy account will have none, and that routine SSH as root remains disabled.
 
 The private key never belongs in the repository, cloud-init document, GitHub Actions logs, or chat.
 
@@ -246,8 +246,8 @@ The host firewall and DigitalOcean Cloud Firewall are separate layers. Keep thei
 Using the exact host-key procedure from `README.md`:
 
 1. Compare the console-observed fingerprint with the key you will store in `known_hosts`.
-2. Connect as the non-root deploy user, never as root.
-3. Verify `sudo` works only as intended.
+2. Connect as the non-root operator account, never as root.
+3. Verify `sudo` works only as intended, and separately verify that the unprivileged deploy account is refused sudo entirely. That refusal is the boundary every later deploy credential depends on; test it rather than assuming provisioning honoured it.
 4. Verify root SSH and password authentication are disabled.
 5. Verify Caddy, Podman, the firewall, and required utilities are installed at the expected versions.
 6. Verify Caddy includes the Cloudflare DNS module required by the playbook.
@@ -276,7 +276,7 @@ If a real token is ever exposed in chat, a log, a command-line argument, or Git 
 4. Verify a disallowed action, unknown site, malformed revision, mutable image reference, and unrestricted shell request are rejected.
 5. Confirm static activation, runtime activation, Caddy validation, and rollback each remain separate named operations.
 
-This interface is intentionally narrower than a normal shell. GitHub Actions should not receive general-purpose VPS administrator access.
+This interface is intentionally narrower than a normal shell, and it terminates in an account that holds no administrative power. GitHub Actions should not receive general-purpose VPS administrator access, and should not authenticate as an account that has any.
 
 ## Phase 4: Configure each site's GitHub administration
 
@@ -296,12 +296,12 @@ A green build is not permission to deploy. The environment gate makes that separ
 
 1. Create a dedicated deploy keypair for the repository-to-site path.
 2. Store the private half as the documented GitHub Actions secret.
-3. Put the public half in the deploy user's `authorized_keys` with the exact forced command and restrictions from `README.md`.
+3. Put the public half in the unprivileged deploy account's `authorized_keys` with the exact forced command and restrictions from `README.md`. It never belongs in the operator account's file, where it would inherit sudo.
 4. Add the verified SSH host key to the documented GitHub secret or variable without weakening host-key checking.
-5. Add the VPS host, deploy user, site slug, hostname, and other non-secret values using the playbook's expected names.
+5. Add the VPS host, deploy account, site slug, hostname, and other non-secret values using the playbook's expected names.
 6. Run the playbook's read-only connectivity test before authorizing deployment.
 
-Do not reuse an administrator key. A compromised workflow should only be able to invoke the narrow deployment actions assigned to that site.
+Do not reuse an administrator key, and do not attach the deploy key to the operator account. A compromised workflow should only be able to invoke the narrow deployment actions assigned to that site, in an account that cannot escalate beyond them.
 
 ### 3. Configure GHCR for the runtime lane only
 
@@ -321,7 +321,7 @@ Static sites do not need GHCR for this workflow.
 Before enabling the workflow, confirm:
 
 - Actions are pinned as required by the playbook.
-- Build and test run before any deployment job.
+- Build and test run before any deployment job, in a job that holds no deploy credential; the job that holds the credential runs no project or dependency code and verifies the artifact digest it received.
 - The static lane deploys the exact full commit SHA artifact.
 - The runtime lane publishes once, verifies, and activates the exact digest.
 - Secrets are not expanded into logs or command arguments.
@@ -362,7 +362,7 @@ Use the layered checks in `README.md`:
 
 1. Verify the built static artifact or runtime container locally.
 2. Verify the active release from localhost on the VPS.
-3. Verify Caddy using a pinned hostname-to-VPS mapping.
+3. Verify Caddy using a pinned hostname-to-VPS mapping, repeated for every address family you intend to publish.
 4. For runtime sites, verify exact JSON health `status` and full `revision` at each layer.
 5. Verify representative routes, assets, canonical redirects, TLS, and expected 404 behavior.
 6. Confirm the old target and rollback steps are still available.
@@ -373,7 +373,7 @@ Only a pinned-origin check proves the new server before DNS changes. A normal pu
 
 Present the administrator checkpoint. It must name:
 
-- Exact record name and type.
+- Exact record name and type, listed once per published address family.
 - Current value and proxy state.
 - New value and proxy state.
 - TTL.
@@ -382,7 +382,7 @@ Present the administrator checkpoint. It must name:
 - Exact rollback value.
 - Observation owner.
 
-Then change only the approved record. Do not combine domain transfer, nameserver changes, DNSSEC changes, mail changes, or unrelated cleanup with a website cutover.
+Then change only the approved records. Do not combine domain transfer, nameserver changes, DNSSEC changes, mail changes, or unrelated cleanup with a website cutover.
 
 ## Phase 6: Approve and verify the launch gates
 
@@ -405,7 +405,7 @@ Use the README's exact authoritative sequence below. Treat the six gates as sepa
 
 ### Gate 3: Pinned origin proof
 
-- Pin every request to the new VPS by hostname with `curl --resolve`; do not follow redirects.
+- Pin every request to the new VPS by hostname with `curl --resolve`, once for each address family the cutover will publish; do not follow redirects.
 - Inspect canonical HTTP and any separately configured redirect hostname before separately pinning canonical HTTPS.
 - Prove routes, assets, TLS, redirects, and unknown-path behavior for static sites.
 - For runtime sites, parse exact JSON `status` and full `revision` equality.
@@ -413,8 +413,8 @@ Use the README's exact authoritative sequence below. Treat the six gates as sepa
 ### Gate 4: DNS cutover
 
 - Complete Gate 3 first.
-- Obtain explicit approval for one exact DNS mutation.
-- Change only the reviewed DNS-only origin record to the new VPS.
+- Obtain explicit approval for one exact DNS mutation, covering every reviewed address record for that hostname.
+- Change the reviewed DNS-only origin records — the `A` and the `AAAA` when both are published — to the new VPS, and change nothing else. Leaving one address family on the old host is a partial cutover, not a safer one.
 
 ### Gate 5: Observation
 
@@ -502,7 +502,8 @@ Current launch state:
 Completed checkpoints:
 VPS resource, region, and public IP confirmation:
 Displayed cost approved by:
-Deploy user:
+Operator account:
+Unprivileged deploy account:
 Current DNS target and proxy state:
 Planned DNS target and proxy state:
 Credentials created (names and scopes only):
